@@ -27,6 +27,13 @@
       "request": "launch",
       "command": "cargo build --locked --release -p diffcode",
       "cwd": "${workspaceFolder}/windows"
+    },
+    {
+      "name": "update-local",
+      "type": "node-terminal",
+      "request": "launch",
+      "command": "powershell -NoProfile -ExecutionPolicy Bypass -File installer/update-local.ps1",
+      "cwd": "${workspaceFolder}/windows"
     }
   ]
 }

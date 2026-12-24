@@ -692,27 +692,9 @@ impl App {
         // Without Git a project here has nothing to show: the panels make way for how to get it. One inside WSL has its
         // distro's git, and shows (#112).
         self.git_missing = !git::is_available();
-        // The terminals were on screen when DiffCode last quit (#40): they come back, as Alt+F12 would bring them; the
-        // keyboard stays where it is. The main window's tabs from then open again, each project's the first time its
-        // terminal shows (#88); without them (saved by an older version), a shell in the current project.
+        // Only the panel's visibility carries over to a new session.
         if !self.needs_missing_git() && self.has_terminal() {
-            match self.settings.terminal_tabs.clone().filter(|_| self.single.is_none()) {
-                Some(tabs) => {
-                    self.terminals.pending_tabs = tabs;
-                    if self.settings.terminal_visible {
-                        self.terminals.visible = true;
-                        if let Some(project) = self.selected {
-                            self.restore_terminal_tabs(project);
-                        }
-                    }
-                }
-                None if self.settings.terminal_visible => {
-                    if let Some(project) = self.selected {
-                        self.open_terminal_with(project, None, false);
-                    }
-                }
-                None => {}
-            }
+            self.terminals.visible = self.settings.terminal_visible;
         }
         // The main window looks for updates; one per folder would ask as often as there are windows.
         if self.single.is_none() {
@@ -3553,26 +3535,10 @@ impl Program for App {
         let project = folder.as_deref().or_else(|| self.current_project().map(|p| p.name.as_str())).or(group.as_deref());
         let title = launch::window_title(file, project, self.single.as_ref());
         platform.set_title(&title);
-        // A project whose terminal shows gets its tabs from last time (#88), whatever brought it on screen.
-        if self.terminals.visible {
-            if let Some(project) = self.selected {
-                if self.restore_terminal_tabs(project) {
-                    ui.request_repaint();
-                }
-            }
-        }
-        // Remembered, so the terminals come back when DiffCode starts again (#40), and the main window's tabs (#88).
+        // Remember whether the terminal panel was visible (#40).
         if !self.closing && self.terminals.visible != self.settings.terminal_visible {
             self.settings.terminal_visible = self.terminals.visible;
             self.settings.save();
-        }
-        // A divider between panes is saved where it is let go.
-        if !self.closing && self.single.is_none() && !self.terminals.dragging_divider {
-            let tabs = Some(self.terminal_tabs_to_save());
-            if tabs != self.settings.terminal_tabs {
-                self.settings.terminal_tabs = tabs;
-                self.settings.save();
-            }
         }
         // And what else shows (#43).
         if !self.closing {
@@ -3771,6 +3737,36 @@ mod tests {
 
     fn git(root: &Path, args: &[&str]) {
         assert!(Command::new("git").args(args).current_dir(root).status().unwrap().success(), "git {args:?}");
+    }
+
+    #[test]
+    fn opening_a_repository_with_the_terminal_panel_visible_starts_with_no_tabs() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        std::fs::create_dir(&root).unwrap();
+        git(&root, &["init", "-q"]);
+        let file = dir.path().join("settings.ini");
+        std::fs::write(&file, format!(
+            "project={0}\nterminalVisible=true\ncheckUpdates=false\nterminalTabsSaved=true\nterminalTab=1\t{0}\t{0}\n",
+            root.display()
+        )).unwrap();
+        let settings = Settings::load(&file);
+
+        let mut main = App::new(settings.clone());
+        let mut single = App::new(settings);
+        single.open_single(launch::SingleRepository::find(root, 1).unwrap());
+        for app in [&mut main, &mut single] {
+            app.bootstrap(&mut crate::platform::desk::Desk::default());
+            assert!(app.current_project().is_some());
+            assert!(app.terminals.visible);
+            assert!(app.terminals.sessions.is_empty());
+            app.open_terminal_in_current_project();
+            assert_eq!(app.terminals.sessions.len(), 1);
+        }
+        main.settings.save();
+        let saved = std::fs::read_to_string(&file).unwrap();
+        assert!(!saved.lines().any(|line| line.starts_with("terminalTab")));
+        assert_eq!(Settings::load(&file).projects, main.settings.projects);
     }
 
     /// Without Git for Windows (#112), a project in a Windows folder (or the welcome, with none chosen) shows how to

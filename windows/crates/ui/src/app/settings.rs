@@ -11,7 +11,6 @@ use crate::core::external_editor::{self, ExternalEditor};
 use crate::core::lang::l;
 use crate::layout::{Preset, SizeKey, Sizes};
 use crate::markdown::MarkdownMode;
-use crate::pane_tree::PaneTree;
 use crate::platform::WindowPlace;
 
 pub const UI_FONT_RANGE: (f32, f32) = (11.0, 17.0);
@@ -552,10 +551,8 @@ pub struct Settings {
     pub terminal_shell: Option<String>,
     /// The program a double-click opens the file tree's files in (#104); None: DiffCode shows them.
     pub tree_open_app: Option<PathBuf>,
-    /// The terminals were on screen when DiffCode last quit, so they come back with it (#40).
+    /// Whether the terminal panel was on screen when DiffCode last quit (#40).
     pub terminal_visible: bool,
-    /// Every terminal tab open when DiffCode last quit, to open again (#88); None: saved by a version without them.
-    pub terminal_tabs: Option<Vec<SavedTerminalTab>>,
     /// Projects in the sidebar, in order, and the one selected.
     pub projects: Vec<PathBuf>,
     pub selected_project: Option<PathBuf>,
@@ -662,7 +659,7 @@ fn values<'a>(groups: &'a [(String, Vec<String>)], key: &str) -> &'a [String] {
 }
 
 /// What a window of one folder's repositories never writes.
-const MAIN_WINDOW_KEYS: [&str; 14] = [
+const MAIN_WINDOW_KEYS: [&str; 12] = [
     "project",
     "selectedProject",
     "collapsed",
@@ -674,49 +671,10 @@ const MAIN_WINDOW_KEYS: [&str; 14] = [
     "inactiveFolded",
     "railLessUsed",
     "window",
-    "terminalTab",
-    "terminalTabsSaved",
     "projectChange",
 ];
 
-/// A terminal tab to open again when DiffCode starts (#88): the project it belongs to (its folder; empty for a tab of
-/// the home folder), the folder it was opened in, and whether it was the one last used there. One divided into panes
-/// (#121) has their layout too, with each pane's folder, and which was used last; `directory` is then that pane's.
-#[derive(Clone, Debug, PartialEq)]
-pub struct SavedTerminalTab {
-    pub project: String,
-    pub directory: PathBuf,
-    pub active: bool,
-    /// None for a tab of one pane, as every tab was before there were panes.
-    pub panes: Option<PaneTree<String>>,
-    pub active_pane: usize,
-}
-
-impl SavedTerminalTab {
-    /// A line of the settings file: what it is, and for a tab with panes the one used last and their layout after it.
-    fn line(&self) -> String {
-        let mut out = format!("{}\t{}\t{}", if self.active { "1" } else { "0" }, self.project, self.directory.display());
-        if let Some(panes) = &self.panes {
-            out += &format!("\t{}\t{}", self.active_pane, panes.encoded().join("\t"));
-        }
-        out
-    }
-
-    fn parse(line: &str) -> Option<SavedTerminalTab> {
-        let mut parts = line.splitn(3, '\t');
-        let (active, project, rest) = (parts.next()?, parts.next()?, parts.next()?);
-        let mut tab = SavedTerminalTab { project: project.to_string(), directory: PathBuf::from(rest), active: active == "1", panes: None, active_pane: 0 };
-        let words: Vec<&str> = rest.split('\t').collect();
-        if let [directory, pane, layout @ ..] = words.as_slice() {
-            if let (Ok(pane), Some(panes)) = (pane.parse(), PaneTree::decode(layout).filter(PaneTree::is_split)) {
-                tab.directory = PathBuf::from(directory);
-                tab.panes = Some(panes);
-                tab.active_pane = pane;
-            }
-        }
-        Some(tab)
-    }
-}
+const LEGACY_TERMINAL_KEYS: [&str; 2] = ["terminalTab", "terminalTabsSaved"];
 
 fn clamp(v: f32, (lo, hi): (f32, f32)) -> f32 {
     v.clamp(lo, hi)
@@ -781,7 +739,6 @@ impl Default for Settings {
             terminal_shell: None,
             tree_open_app: None,
             terminal_visible: false,
-            terminal_tabs: None,
             inactive: Vec::new(),
             inactive_folded: false,
             rail_less_used: false,
@@ -885,14 +842,6 @@ impl Settings {
                 "removed" => s.removed.push(PathBuf::from(v)),
                 "inactive" => s.inactive.push(PathBuf::from(v)),
                 "recentAction" => s.recent_actions.push(v.to_string()),
-                "terminalTabsSaved" => {
-                    s.terminal_tabs.get_or_insert_with(Vec::new);
-                }
-                "terminalTab" => {
-                    if let Some(tab) = SavedTerminalTab::parse(v) {
-                        s.terminal_tabs.get_or_insert_with(Vec::new).push(tab);
-                    }
-                }
                 "shortcut" => {
                     let (id, keys) = v.split_once(' ').unwrap_or((v, ""));
                     s.shortcuts.push((id.to_string(), keys.trim().to_string()));
@@ -1070,6 +1019,12 @@ impl Settings {
             }
         }
         *s.written.0.borrow_mut() = grouped(s.lines());
+        // Mark old session records for removal on the next settings save.
+        s.written.0.borrow_mut().extend(grouped(text.lines().filter_map(|line| {
+            let (key, value) = line.split_once('=')?;
+            let key = key.trim();
+            LEGACY_TERMINAL_KEYS.contains(&key).then(|| (key.to_owned(), value.trim().to_owned()))
+        }).collect()));
         s
     }
 
@@ -1204,12 +1159,6 @@ impl Settings {
         put("notifyCommandEnd", self.notify_command_end.to_string());
         put("scrollIntoNextFile", self.scroll_into_next_file.to_string());
         put("terminalVisible", self.terminal_visible.to_string());
-        if let Some(tabs) = &self.terminal_tabs {
-            put("terminalTabsSaved", "true".to_string());
-            for tab in tabs {
-                put("terminalTab", tab.line());
-            }
-        }
         put("checkUpdates", self.check_updates.to_string());
         if let Some(v) = &self.skipped_update {
             put("skippedUpdate", v.clone());
@@ -1687,25 +1636,6 @@ mod tests {
         std::fs::write(&file, "colorScheme=\n").unwrap();
         assert_eq!(Settings::load(&file).light_scheme, "default");
         assert_eq!(Settings::load(&file).themes_dir(), Some(dir.path().join("themes")));
-    }
-
-    #[test]
-    fn terminal_tabs_are_kept_in_order_and_an_empty_list_is_told_from_none() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("settings.ini");
-        let mut s = Settings::load(&file);
-        assert_eq!(s.terminal_tabs, None);
-        s.terminal_tabs = Some(Vec::new());
-        s.save();
-        assert_eq!(Settings::load(&file).terminal_tabs, Some(Vec::new()));
-        let tabs = vec![
-            SavedTerminalTab { project: "/work/shop".into(), directory: "/work/shop/app".into(), active: false, panes: None, active_pane: 0 },
-            SavedTerminalTab { project: "/work/shop".into(), directory: "/work/shop".into(), active: true, panes: None, active_pane: 0 },
-            SavedTerminalTab { project: String::new(), directory: "/home/test".into(), active: true, panes: None, active_pane: 0 },
-        ];
-        s.terminal_tabs = Some(tabs.clone());
-        s.save();
-        assert_eq!(Settings::load(&file).terminal_tabs, Some(tabs));
     }
 
     #[test]

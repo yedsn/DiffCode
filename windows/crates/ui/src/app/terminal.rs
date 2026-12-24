@@ -8,7 +8,6 @@ use std::time::{Duration, Instant};
 
 use super::dialog::{DialogItem, DialogRequest, DialogStyle};
 use super::project::ProjectId;
-use super::settings::SavedTerminalTab;
 use super::{ids, App, PlatformRequest};
 use crate::core::lang::l;
 use crate::geom::{Rect, Size};
@@ -46,8 +45,6 @@ pub struct Terminals {
     pub pane_rects: Vec<(SessionId, Rect)>,
     /// How big the room was that the panes of the tab on screen shared.
     pub pane_area: Size,
-    /// A divider between panes is being dragged.
-    pub dragging_divider: bool,
     /// The tab picked last, in the list or by typing in it.
     pub selected: Option<TabId>,
     /// The project from which the standalone Home terminals were opened.
@@ -60,9 +57,6 @@ pub struct Terminals {
     /// How far the terminal list for this project or Home is scrolled.
     pub tab_scroll: (Option<ProjectId>, crate::widgets::Scroll),
     last_active: HashMap<ProjectId, TabId>,
-    /// Tabs open when DiffCode last quit (#88), each opened again the first time its project's terminal shows, so
-    /// projects not looked at start no shell.
-    pub pending_tabs: Vec<SavedTerminalTab>,
     /// Scripts asked for (#153), started with the next frame: that can ask what goes on in the tab of the last run.
     pub scripts_to_run: Vec<super::project_scripts::ScriptRun>,
     next_id: SessionId,
@@ -85,14 +79,12 @@ impl Default for Terminals {
             visible: false,
             pane_rects: Vec::new(),
             pane_area: Size::new(900.0, 600.0),
-            dragging_divider: false,
             selected: None,
             home_tab_project: None,
             maximized: false,
             motion: None,
             tab_scroll: Default::default(),
             last_active: HashMap::new(),
-            pending_tabs: Vec::new(),
             scripts_to_run: Vec::new(),
             next_id: 1,
             tx,
@@ -143,10 +135,6 @@ impl Terminals {
 
     pub fn for_project(&self, project: ProjectId) -> impl Iterator<Item = &Session> {
         self.sessions.iter().filter(move |s| s.project == Some(project))
-    }
-
-    pub fn has_sessions(&self, project: ProjectId) -> bool {
-        self.sessions.iter().any(|s| s.project == Some(project))
     }
 
     pub fn needs_attention(&self, project: ProjectId) -> bool {
@@ -242,21 +230,6 @@ impl App {
         self.terminals.focused(self.focus).filter(|id| self.terminals.session(*id).is_some_and(|s| s.project == self.terminal_project_in_panel()))
     }
 
-    /// Every tab, in the order the sidebar lists their projects, those of no project last; a project's own in the order
-    /// they were opened.
-    pub fn terminal_tabs(&self) -> Vec<TabId> {
-        let order: HashMap<ProjectId, usize> = self.projects_as_listed().into_iter().enumerate().map(|(i, p)| (p, i)).collect();
-        let mut tabs: Vec<(usize, usize, TabId)> = self
-            .terminals
-            .tabs
-            .iter()
-            .enumerate()
-            .map(|(i, t)| (t.project.and_then(|p| order.get(&p).copied()).unwrap_or(usize::MAX), i, t.id))
-            .collect();
-        tabs.sort();
-        tabs.into_iter().map(|t| t.2).collect()
-    }
-
     /// The current project, or Home when a standalone terminal was explicitly picked there.
     pub fn terminal_project_in_panel(&self) -> Option<ProjectId> {
         let home = self.terminals.home_tab_project == self.selected
@@ -314,112 +287,20 @@ impl App {
         }
     }
 
-    /// What a project's saved tabs are filed under (#88): its folder, which stays the same from one run to the next.
-    pub fn terminal_key(&self, project: ProjectId) -> Option<String> {
-        self.project(project).map(|p| p.url.display().to_string())
-    }
-
-    /// Opens again the project's tabs that were open when DiffCode last quit (#88), each in its folder, the one used
-    /// last there picked; tabs of the home folder come along with the first. The keyboard stays where it is. True when
-    /// any opened.
-    pub fn restore_terminal_tabs(&mut self, project: ProjectId) -> bool {
-        if self.terminals.pending_tabs.is_empty() {
-            return false;
-        }
-        let (Some(key), Some(url)) = (self.terminal_key(project), self.project(project).map(|p| p.url.clone())) else { return false };
-        let (mut mine, mut home) = (Vec::new(), Vec::new());
-        self.terminals.pending_tabs.retain(|t| {
-            if t.project == key {
-                mine.push(t.clone());
-            } else if t.project.is_empty() {
-                home.push(t.clone());
-            } else {
-                return true;
-            }
-            false
-        });
-        if mine.is_empty() && home.is_empty() {
-            return false;
-        }
-        let before = self.terminals.selected;
-        let (mut active, mut last) = (None, None);
-        for tab in mine {
-            let id = self.reopen_terminal_tab(&tab, Some(project), &url);
-            last = Some(id);
-            if tab.active {
-                active = Some(id);
-            }
-        }
-        for tab in home {
-            self.reopen_terminal_tab(&tab, None, &crate::core::util::home_dir());
-        }
-        match active.or(last) {
-            Some(id) => {
-                self.terminals.last_active.insert(project, id);
-                self.terminals.selected = Some(id);
-            }
-            None => self.terminals.selected = before,
-        }
-        true
-    }
-
-    /// One tab from last time, with its panes as they were (#121); a pane whose folder is gone opens in `fallback`.
-    fn reopen_terminal_tab(&mut self, saved: &SavedTerminalTab, project: Option<ProjectId>, fallback: &std::path::Path) -> TabId {
-        let folders = saved.panes.clone().unwrap_or_else(|| PaneTree::Pane(saved.directory.display().to_string()));
-        let panes = folders.map(&mut |folder| {
-            let folder = PathBuf::from(folder);
-            // Only the remote shell can check an SSH directory. Keep the saved path on the project's host.
-            let remote = crate::core::ssh::location(&folder).zip(crate::core::ssh::location(fallback))
-                .is_some_and(|(folder, root)| folder.target == root.target);
-            self.make_session(project, if remote || folder.is_dir() { folder } else { fallback.to_path_buf() })
-        });
-        let ids = panes.panes();
-        let active = ids.get(saved.active_pane).copied().unwrap_or(ids[0]);
-        self.add_tab(project, panes, active)
-    }
-
-    /// The tabs to open again next time (#88): every one open, in the list's order, with its panes, and those not opened
-    /// again yet.
-    pub fn terminal_tabs_to_save(&self) -> Vec<SavedTerminalTab> {
-        let mut tabs: Vec<SavedTerminalTab> = self
-            .terminal_tabs()
-            .into_iter()
-            .filter_map(|id| {
-                let tab = self.terminals.tab(id)?;
-                let (project, active) = match tab.project {
-                    Some(p) => (self.terminal_key(p)?, self.terminals.last_active.get(&p) == Some(&id)),
-                    None => (String::new(), self.terminals.selected == Some(id)),
-                };
-                let directory = self.terminals.session(tab.active)?.directory.clone();
-                let (mut panes, mut active_pane) = (None, 0);
-                if tab.panes.is_split() {
-                    let folder = |s: &Session| s.directory.display().to_string();
-                    panes = Some(tab.panes.map(&mut |p| self.terminals.session(*p).map(folder).unwrap_or_default()));
-                    active_pane = tab.panes.panes().iter().position(|p| *p == tab.active).unwrap_or(0);
-                }
-                Some(SavedTerminalTab { project, directory, active, panes, active_pane })
-            })
-            .collect();
-        tabs.extend(self.terminals.pending_tabs.iter().cloned());
-        tabs
-    }
-
     /// Alt+F12, as in the IDE: shows and focuses the terminal, or hides it when it already has the keyboard.
     pub fn toggle_terminal(&mut self) {
-        let Some(project) = self.selected else { return };
-        self.restore_terminal_tabs(project);
+        if self.selected.is_none() {
+            return;
+        }
         let shown = self.shown_terminal();
-        if self.terminals.visible && shown.is_some() && self.focused_terminal() == shown {
+        if self.terminals.visible && (shown.is_none() || self.focused_terminal() == shown) {
             // The last part on screen stays (#43).
             self.hide_terminals();
             return;
         }
         self.terminals.visible = true;
-        match shown {
-            Some(id) => self.focus_terminal_session(id),
-            None => {
-                self.open_terminal(project, None);
-            }
+        if let Some(id) = shown {
+            self.focus_terminal_session(id);
         }
     }
 
@@ -475,10 +356,6 @@ impl App {
     }
 
     fn add_terminal(&mut self, project: Option<ProjectId>, directory: PathBuf, take_focus: bool) -> SessionId {
-        // The project's tabs from last time come first, as they were (#88).
-        if let Some(project) = project {
-            self.restore_terminal_tabs(project);
-        }
         let id = self.make_session(project, directory);
         self.add_tab(project, PaneTree::Pane(id), id);
         if take_focus {
@@ -632,13 +509,12 @@ impl App {
 
     /// Focus Terminal: the tab that shows, showing the panel if need be.
     pub fn focus_terminal(&mut self) {
-        let Some(project) = self.selected else { return };
+        if self.selected.is_none() {
+            return;
+        }
         self.terminals.visible = true;
-        match self.shown_terminal() {
-            Some(id) => self.focus_terminal_session(id),
-            None => {
-                self.open_terminal(project, None);
-            }
+        if let Some(id) = self.shown_terminal() {
+            self.focus_terminal_session(id);
         }
     }
 
@@ -677,16 +553,14 @@ impl App {
         if self.terminals.motion.is_some() {
             return;
         }
-        let Some(project) = self.selected else { return };
+        if self.selected.is_none() {
+            return;
+        }
         if self.terminals.maximized {
             self.restore_terminals(true);
             return;
         }
-        self.restore_terminal_tabs(project);
         let was_visible = self.terminals.visible;
-        if self.shown_terminal().is_none() {
-            self.open_terminal_with(project, None, false);
-        }
         if let Some(id) = self.shown_tab() {
             self.terminals.selected = Some(id);
         }
@@ -800,7 +674,6 @@ impl App {
 
     /// Types `text` into the project's active terminal without running it.
     pub fn type_in_terminal(&mut self, text: &str, project: ProjectId) {
-        self.restore_terminal_tabs(project);
         let id = match self.active_terminal(project) {
             Some(id) => id,
             None => match self.open_terminal(project, None) {
@@ -968,9 +841,6 @@ impl App {
 
     /// A project is going: its terminals end with it.
     pub fn remove_terminals_for(&mut self, project: ProjectId) {
-        if let Some(key) = self.terminal_key(project) {
-            self.terminals.pending_tabs.retain(|t| t.project != key);
-        }
         for s in self.terminals.sessions.iter_mut().filter(|s| s.project == Some(project)) {
             s.terminate();
         }
@@ -1204,52 +1074,6 @@ mod tests {
         assert_eq!(page, if cfg!(target_os = "linux") { Some(TabKey::Step(1)) } else { None });
     }
 
-    #[test]
-    fn tabs_from_last_time_open_with_their_project_and_the_others_wait() {
-        let dir = tempfile::tempdir().unwrap();
-        let (shop, blog) = (dir.path().join("shop"), dir.path().join("blog"));
-        std::fs::create_dir_all(shop.join("app")).unwrap();
-        std::fs::create_dir_all(&blog).unwrap();
-        let mut app = App::new(crate::app::settings::Settings::load(&dir.path().join("settings.ini")));
-        app.projects = vec![crate::app::project::Project::new(1, shop.clone()), crate::app::project::Project::new(2, blog.clone())];
-        app.next_project_id = 3;
-        app.selected = Some(1);
-        let tab = |project: &std::path::Path, directory: PathBuf, active: bool| SavedTerminalTab {
-            project: project.display().to_string(),
-            directory,
-            active,
-            panes: None,
-            active_pane: 0,
-        };
-        let gone = dir.path().join("gone");
-        app.terminals.pending_tabs = vec![
-            tab(&shop, shop.join("app"), false),
-            tab(&shop, shop.clone(), true),
-            tab(&blog, gone, true),
-            tab(std::path::Path::new(""), dir.path().to_path_buf(), false),
-        ];
-
-        assert!(app.restore_terminal_tabs(1));
-        let dirs: Vec<(Option<ProjectId>, PathBuf)> = app.terminals.sessions.iter().map(|s| (s.project, s.directory.clone())).collect();
-        assert_eq!(dirs, vec![(Some(1), shop.join("app")), (Some(1), shop.clone()), (None, dir.path().to_path_buf())]);
-        // The one used last there shows, and the keyboard is left alone.
-        let second = app.terminals.sessions[1].id;
-        assert_eq!(app.shown_terminal(), Some(second));
-        assert!(!app.terminal_has_focus());
-        // The other project's tab waits for its terminal to show, and is still remembered meanwhile.
-        assert_eq!(app.terminals.pending_tabs.len(), 1);
-        assert!(!app.restore_terminal_tabs(1));
-        let saved = app.terminal_tabs_to_save();
-        assert_eq!(saved.iter().map(|t| t.active).collect::<Vec<_>>(), vec![false, true, false, true]);
-        assert_eq!(saved[3].project, blog.display().to_string());
-
-        // A new tab in it brings the old ones first; a folder that is gone opens the project's own.
-        app.open_terminal_with(2, None, false);
-        let blog_dirs: Vec<PathBuf> = app.terminals.for_project(2).map(|s| s.directory.clone()).collect();
-        assert_eq!(blog_dirs, vec![blog.clone(), blog]);
-        assert!(app.terminals.pending_tabs.is_empty());
-    }
-
     /// Open Terminal Here in the menu of a project's row, or of a folder group's (#121).
     #[test]
     fn a_terminal_opens_in_the_projects_folder_or_the_groups_and_comes_on_screen() {
@@ -1294,6 +1118,22 @@ mod tests {
         app.next_project_id = 3;
         app.selected = Some(1);
         app
+    }
+
+    #[test]
+    fn terminal_panel_controls_wait_for_a_new_tab_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = two_projects(dir.path());
+        app.toggle_terminal();
+        assert!(app.terminals.visible);
+        app.toggle_terminal();
+        assert!(!app.terminals.visible);
+        app.focus_terminal();
+        app.show_alone(crate::layout::Region::Terminal);
+        app.show_alone(crate::layout::Region::Terminal);
+        app.toggle_maximized_terminal();
+        assert!(app.terminals.maximized);
+        assert!(app.terminals.sessions.is_empty());
     }
 
     #[test]
@@ -1351,7 +1191,7 @@ mod tests {
     }
 
     #[test]
-    fn ssh_tabs_follow_the_repository_and_restore_the_remote_directory() {
+    fn ssh_tabs_follow_the_repository_and_keep_the_remote_directory_in_the_session() {
         use crate::app::project::Project;
         use crate::core::ssh;
 
@@ -1360,7 +1200,7 @@ mod tests {
         let remote = PathBuf::from("ssh://dev@repo.test:2222/srv/shop");
         let sibling = PathBuf::from("ssh://dev@repo.test:2222/srv/blog");
         let subdir = ssh::location(&remote).unwrap().sibling("/srv/shop/dev tools");
-        app.projects.extend([Project::new(3, remote.clone()), Project::new(4, sibling.clone())]);
+        app.projects.extend([Project::new(3, remote), Project::new(4, sibling)]);
 
         let local = app.open_terminal(1, None).unwrap();
         app.open_terminal_in_project(3);
@@ -1381,17 +1221,7 @@ mod tests {
         app.select(3);
         assert_eq!(app.terminal_tabs_in_panel(), [app.terminals.tab_of(shell).unwrap().id, remote_tab]);
         assert_eq!(app.shown_terminal(), Some(tools));
-
-        let saved = app.terminal_tabs_to_save();
-        let mut reopened = two_projects(dir.path());
-        reopened.projects.extend([Project::new(3, remote), Project::new(4, sibling)]);
-        reopened.terminals.pending_tabs = saved;
-        reopened.selected = Some(3);
-        assert!(reopened.restore_terminal_tabs(3));
-        let active = reopened.shown_terminal().unwrap();
-        assert_eq!(reopened.terminals.session(active).unwrap().directory, subdir);
-        assert_eq!(reopened.terminal_tabs_in_panel().len(), 2);
-        assert_eq!(reopened.terminals.pending_tabs.len(), 2);
+        assert_eq!(app.terminals.session(tools).unwrap().directory, subdir);
     }
 
     #[test]
@@ -1460,57 +1290,5 @@ mod tests {
         app.close_terminal_tab(tab);
         assert_eq!(app.terminals.sessions.iter().map(|s| s.id).collect::<Vec<_>>(), vec![other]);
         assert_eq!(app.terminals.tabs.len(), 1);
-    }
-
-    #[test]
-    fn panes_come_back_next_time() {
-        let dir = tempfile::tempdir().unwrap();
-        let shop = dir.path().join("shop");
-        let mut app = two_projects(dir.path());
-        app.open_terminal(1, Some(shop.join("app")));
-        app.split_terminal(PaneAxis::Row);
-        app.move_terminal_focus(PaneDirection::Left);
-        app.open_terminal_with(2, None, false);
-        app.terminals.tabs[0].panes.set_ratio(&[], 0.25);
-        let saved = app.terminal_tabs_to_save();
-        let folder = |name: &str| format!("={}", shop.join(name).display());
-        assert_eq!(saved[0].panes.as_ref().unwrap().encoded(), vec!["r0.25".to_string(), folder("app"), folder("app")]);
-        assert_eq!((saved[0].active_pane, saved[0].directory.clone()), (0, shop.join("app")));
-        assert_eq!(saved[1].panes, None, "a tab of one pane is saved as it always was");
-
-        // Through the settings file, a pane whose folder is gone opens in the project's own.
-        let mut changed = saved[0].clone();
-        let pane = |p: PathBuf| PaneTree::Pane(p.display().to_string());
-        changed.panes = Some(PaneTree::split_of(
-            PaneAxis::Row,
-            0.25,
-            pane(shop.join("api")),
-            PaneTree::split_of(PaneAxis::Column, 0.5, pane(dir.path().join("gone")), pane(shop.clone())),
-        ));
-        changed.active_pane = 1;
-        app.settings.terminal_tabs = Some(vec![changed.clone(), saved[1].clone()]);
-        app.settings.save();
-        let mut next = two_projects(dir.path());
-        assert_eq!(next.settings.terminal_tabs, app.settings.terminal_tabs);
-        next.terminals.pending_tabs = next.settings.terminal_tabs.clone().unwrap();
-        assert!(next.restore_terminal_tabs(1));
-        let back = next.terminals.panes_of(next.shown_tab().unwrap());
-        assert_eq!(back.iter().map(|s| s.directory.clone()).collect::<Vec<_>>(), vec![shop.join("api"), shop.clone(), shop.clone()]);
-        assert_eq!(next.shown_terminal(), Some(back[1].id));
-        assert!(!next.terminal_has_focus());
-        assert_eq!(next.terminals.pending_tabs.len(), 1, "the other project's wait");
-    }
-
-    /// 0.45.0 saved a tab without panes: it is one, in its folder.
-    #[test]
-    fn tabs_saved_without_panes_still_load() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("settings.ini");
-        std::fs::write(&file, "terminalTabsSaved=true\nterminalTab=1\t/work/shop\t/work/shop/app\nterminalTab=0\t/work/shop\t/b\t1\tr0.5\t=/a\n").unwrap();
-        let tabs = crate::app::settings::Settings::load(&file).terminal_tabs.unwrap();
-        assert_eq!(tabs[0].directory, PathBuf::from("/work/shop/app"));
-        assert!(tabs[0].active && tabs[0].panes.is_none());
-        // Panes that make no sense are none.
-        assert!(tabs[1].panes.is_none());
     }
 }

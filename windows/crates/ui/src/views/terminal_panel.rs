@@ -115,7 +115,6 @@ fn panes(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, rect: Rect, ac
         }
     }
     // After the panes, so a drag at an edge resizes rather than selects.
-    let mut dragging = false;
     for d in &layout.dividers {
         ui.fill(d.line, background.lerp(t.text3, 0.4));
         let Some((least, most)) = d.range().filter(|_| app.terminals.motion.is_none()) else { continue };
@@ -123,14 +122,12 @@ fn panes(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, rect: Rect, ac
         let grip = if upright { Rect::new(d.line.x - 3.0, d.line.y, 7.0, d.line.h) } else { Rect::new(d.line.x, d.line.y - 3.0, d.line.w, 7.0) };
         let id = d.path.iter().fold(Id::new("terminal-split").with(tab_id), |id, second| id.with(*second));
         let mut length = d.length;
-        let done = splitter(ui, id, grip, upright, &mut length, least, most, 1.0);
-        dragging |= ui.st.is_active(id) && !done;
+        splitter(ui, id, grip, upright, &mut length, least, most, 1.0);
         if (length - d.length).abs() >= 0.5 {
             app.set_terminal_divider(tab_id, &d.path, length / d.room);
             ui.request_repaint();
         }
     }
-    app.terminals.dragging_divider = dragging;
 }
 
 /// New Tab, Maximize and Hide, ending at `right`; returns where they begin.
@@ -324,7 +321,6 @@ fn project_picker(app: &mut App, ui: &mut Ui, rect: Rect, compact: bool) {
             };
             Some(MenuItem::new(title, move |app| {
                 app.select(id);
-                app.restore_terminal_tabs(id);
                 if let Some(session) = app.shown_terminal() {
                     app.focus_terminal_session(session);
                 }

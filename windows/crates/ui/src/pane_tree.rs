@@ -230,47 +230,6 @@ impl<T: Clone + PartialEq> PaneLayout<T> {
     }
 }
 
-// MARK: - Saving
-
-impl PaneTree<String> {
-    /// The tree as a list of words, a split before its two halves: "r0.5" side by side and "c0.25" one above the other,
-    /// with the first half's share, and "=" before a pane's text.
-    pub fn encoded(&self) -> Vec<String> {
-        match self {
-            PaneTree::Pane(text) => vec![format!("={text}")],
-            PaneTree::Split { axis, ratio, first, second } => {
-                let ratio = (ratio * 10000.0).round() / 10000.0;
-                let mut out = vec![format!("{}{ratio}", if *axis == PaneAxis::Row { 'r' } else { 'c' })];
-                out.extend(first.encoded());
-                out.extend(second.encoded());
-                out
-            }
-        }
-    }
-
-    /// Reads `encoded` back; None for anything else.
-    pub fn decode(words: &[&str]) -> Option<PaneTree<String>> {
-        let mut rest = words.iter().copied();
-        let tree = Self::read(&mut rest)?;
-        rest.next().is_none().then_some(tree)
-    }
-
-    fn read<'a>(words: &mut impl Iterator<Item = &'a str>) -> Option<PaneTree<String>> {
-        let word = words.next()?;
-        if let Some(text) = word.strip_prefix('=') {
-            return Some(PaneTree::Pane(text.to_string()));
-        }
-        let (axis, ratio) = match (word.strip_prefix('r'), word.strip_prefix('c')) {
-            (Some(ratio), _) => (PaneAxis::Row, ratio),
-            (_, Some(ratio)) => (PaneAxis::Column, ratio),
-            _ => return None,
-        };
-        let ratio = ratio.parse::<f32>().ok().filter(|r| *r > 0.0 && *r < 1.0)?;
-        let first = Self::read(words)?;
-        Some(PaneTree::split_of(axis, ratio, first, Self::read(words)?))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -356,18 +315,5 @@ mod tests {
 
         assert!(can_split(Size::new(241.0, 70.0), PaneAxis::Row));
         assert!(!can_split(Size::new(241.0, 70.0), PaneAxis::Column));
-    }
-
-    #[test]
-    fn the_layout_is_saved_and_read_back() {
-        let mut tree = nested();
-        tree.set_ratio(&[], 1.0 / 3.0);
-        let words = tree.map(&mut |p| format!("/work/{p}")).encoded();
-        assert_eq!(words, vec!["r0.3333", "=/work/a", "c0.5", "=/work/b", "r0.5", "=/work/c", "=/work/d"]);
-        let words: Vec<&str> = words.iter().map(String::as_str).collect();
-        assert_eq!(PaneTree::decode(&words).unwrap().encoded(), words);
-        for broken in [&[][..], &["r0.5", "=a"], &["=a", "=b"], &["r0", "=a", "=b"], &["r1", "=a", "=b"], &["x0.5", "=a", "=b"], &["rnan", "=a", "=b"], &[""]] {
-            assert_eq!(PaneTree::decode(broken), None, "{broken:?}");
-        }
     }
 }

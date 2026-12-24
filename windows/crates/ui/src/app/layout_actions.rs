@@ -168,12 +168,6 @@ impl App {
         self.viewer_visible = regions.contains(&Region::Viewer);
         self.graph_visible = regions.contains(&Region::Graph);
         self.terminals.visible = regions.contains(&Region::Terminal);
-        // Brought back without taking the keyboard, with a shell if the project has none yet.
-        if regions.contains(&Region::Terminal) {
-            if let Some(project) = self.selected.filter(|p| !self.terminals.has_sessions(*p)) {
-                self.open_terminal_with(project, None, false);
-            }
-        }
         if had_focus.is_some_and(|r| !regions.contains(&r)) {
             self.focus_after_hiding();
         }
