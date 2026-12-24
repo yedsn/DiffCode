@@ -46,13 +46,14 @@ pub(super) fn look(app: &mut App, ui: &mut Ui, tab: &Tab) -> Look {
     let mut tip = crate::core::ssh::display(&tab.path);
     match &tab.kind {
         TabKind::Group(folder, _) => {
+            tip = app.group_description(folder);
             let n = tab.projects.iter().filter_map(|id| app.project(*id)).filter(|p| p.worktree_of.is_none()).count();
             tip.push('\n');
             tip.push_str(&if n == 1 { l("1 repository", "1 个仓库") } else { lf!("{n} repositories", "{n} 个仓库") });
             if changes > 0 {
                 tip.push_str(&lf!(" · {changes} changes", " · 共 {changes} 处改动"));
             }
-            Look { name: crate::app::group_name(folder), icon: None, group: true, changes, extras: String::new(), error: None, waiting, tip }
+            Look { name: app.group_name(folder), icon: None, group: true, changes, extras: String::new(), error: None, waiting, tip }
         }
         TabKind::Project(id) => {
             let thumbnailer = app.icon_thumbnailer.clone().flatten();
@@ -290,7 +291,7 @@ pub fn tab_bar(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dy
                 if drag.aside {
                     app.set_aside(drag.path.clone(), false);
                 }
-                let target = before.map(|i| shown[i].roots[0]);
+                let target = before.and_then(|i| shown[i..].iter().filter(|tab| !tab.aside).find_map(|tab| tab.roots.first().copied()));
                 if app.orders_projects_by_hand() {
                     app.move_projects_before(&drag.roots, target);
                 }
@@ -403,7 +404,7 @@ fn draw_tab(ui: &mut Ui, tab: &Tab, look: &Look, r: Rect, active: bool, dragged:
 /// A tab's right-click: the menu its row has in the list.
 pub(super) fn tab_menu(app: &mut App, tab: &Tab, at: Point) {
     match &tab.kind {
-        TabKind::Group(folder, members) => sidebar::group_menu(app, folder.clone(), members.clone(), at),
+        TabKind::Group(folder, _) => sidebar::group_menu(app, folder.clone(), at),
         TabKind::Project(id) => {
             let has_children = tab.projects.len() > 1;
             sidebar::project_menu(app, *id, at, has_children, false, true);
@@ -416,7 +417,7 @@ pub(super) fn aside_menu(app: &App, aside: &[&Tab]) -> Vec<MenuItem> {
     let mut items = Vec::new();
     for tab in aside {
         let name = match &tab.kind {
-            TabKind::Group(folder, _) => crate::app::group_name(folder),
+            TabKind::Group(folder, _) => app.group_name(folder),
             TabKind::Project(id) => app.project(*id).map(|p| p.name.clone()).unwrap_or_default(),
         };
         let changes: usize = tab.projects.iter().filter_map(|id| app.project(*id)).map(|p| p.changed_files().len()).sum();

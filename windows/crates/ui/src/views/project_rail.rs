@@ -193,7 +193,8 @@ pub fn rail(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, rect: Rect)
                 app.set_aside(drag.path.clone(), onto_aside);
             }
             if ordered {
-                app.move_projects_before(&drag.roots, before.map(|i| part.tabs[i].roots[0]));
+                let target = before.and_then(|i| part.tabs[i..].iter().find_map(|tab| tab.roots.first().copied()));
+                app.move_projects_before(&drag.roots, target);
             }
         }
     }
@@ -309,16 +310,13 @@ fn add_tile(app: &mut App, ui: &mut Ui, tile: Rect) {
     }
     let icon = t.s(14.0);
     ui.icon(Icon::Add, tile.centered(Size::new(icon, icon)), if hit.hovered { t.text } else { t.text2 });
-    let tip = app.tip(l("Add Project", "添加项目"), "project.add") + &l(" · right-click for SSH", " · 右键可通过 SSH 添加");
+    let tip = app.tip(l("Add Project", "添加项目"), "project.add") + &super::sidebar::add_menu_hint(app);
     ui.tooltip(&hit, &tip);
     if hit.clicked {
         app.present_add_project();
     }
     if hit.secondary {
-        let items = vec![
-            MenuItem::new(l("Add Project…", "添加项目…"), |app| app.present_add_project()).shortcut("Ctrl+N"),
-            MenuItem::new(l("Add Repository over SSH…", "通过 SSH 添加仓库…"), |app| app.present_add_ssh_project()),
-        ];
+        let items = super::sidebar::add_menu_items(app);
         app.open_menu(ui.mouse(), items);
     }
 }

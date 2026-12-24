@@ -118,7 +118,7 @@ pub fn root(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform) {
             Region::Graph => git_graph::docked_graph(app, &mut vs, ui, platform, rect),
             Region::Viewer if app.needs_missing_git() => sidebar::git_missing(app, ui, platform, rect),
             // A file opened on its own shows in the welcome's place too.
-            Region::Viewer if project.is_some() || app.viewer.loose => viewer_panel::viewer_panel(app, &mut vs, ui, platform, rect),
+            Region::Viewer if project.is_some() || app.viewer.loose || app.group_in_view().is_some() => viewer_panel::viewer_panel(app, &mut vs, ui, platform, rect),
             Region::Viewer => sidebar::welcome(app, ui, platform, rect),
             Region::Terminal if over => {}
             Region::Terminal => {

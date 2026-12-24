@@ -20,7 +20,7 @@ impl App {
             self.project_lines_matching_folded(&self.project_matches(&self.project_query()), &[])
         } else {
             let rows = project_tree::rows(&self.project_keys(), &self.project_owners(), &[]);
-            project_tree::lines(&rows, &self.project_keys(), &self.group_keys(), &[])
+            self.lines_with_groups(&rows, &[], None)
         };
         project_tree::foldable_keys(&lines, &self.project_keys(), &self.group_keys())
     }
@@ -29,7 +29,7 @@ impl App {
     pub fn has_folding_projects(&self) -> bool {
         self.project_lines().iter().any(|line| match line {
             project_tree::Line::Project(r) => r.has_children,
-            project_tree::Line::Group { .. } => true,
+            project_tree::Line::Group { members, .. } => !members.is_empty(),
         })
     }
 

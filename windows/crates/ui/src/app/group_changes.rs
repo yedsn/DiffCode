@@ -136,11 +136,15 @@ impl App {
         if !self.group_keys().contains(&project_tree::key(folder)) {
             return None;
         }
+        let members = self.group_projects(folder);
+        if members.is_empty() && self.is_manual_group(folder) {
+            return Some(folder.clone());
+        }
         let p = self.current_project()?;
         if p.tab != ProjectTab::Changes || p.comparison.is_some() {
             return None;
         }
-        self.group_projects(folder).contains(&p.id).then(|| folder.clone())
+        members.contains(&p.id).then(|| folder.clone())
     }
 
     /// The projects of a group, top to bottom as the sidebar lists them, work trees and nested repositories included.
@@ -148,12 +152,13 @@ impl App {
         let keys = self.project_keys();
         let parents = self.project_parents();
         let groups = self.group_keys();
+        let owners = self.project_group_indices(&keys, &groups);
         let target = project_tree::key(folder);
         project_tree::rows_in(&keys, &self.project_owners(), &[], self.project_reading_order().as_deref())
             .into_iter()
             .filter_map(|r| {
                 let top = project_tree::ancestors(r.index, &parents).last().copied().unwrap_or(r.index);
-                let g = project_tree::group_of(&keys[top], &groups)?;
+                let g = owners[top]?;
                 (groups[g] == target).then(|| self.projects[r.index].id)
             })
             .collect()
@@ -205,7 +210,7 @@ impl App {
     /// A click on a group in the sidebar: the changes of all its repositories in the list column.
     pub fn select_group(&mut self, folder: PathBuf) {
         let members = self.group_projects(&folder);
-        if members.is_empty() {
+        if members.is_empty() && (!self.is_manual_group(&folder) || !self.settings.groups.contains(&folder)) {
             return;
         }
         self.project_picks.clear();
@@ -217,6 +222,13 @@ impl App {
             self.group_filter.set_text("");
         }
         self.list_visible = true;
+        if members.is_empty() {
+            self.leave_loose_file();
+            self.selected = None;
+            self.update_dormancy();
+            self.sync_viewer();
+            return;
+        }
         let has_changes = |app: &App, id: ProjectId| app.project(id).is_some_and(|p| !p.changes().is_empty());
         let current = self.selected.filter(|s| members.contains(s));
         let active = current

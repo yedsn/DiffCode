@@ -123,8 +123,9 @@ pub fn foldable_keys(lines: &[Line], keys: &[String], groups: &[String]) -> Hash
     lines
         .iter()
         .filter_map(|line| match line {
-            Line::Group { index, .. } => groups.get(*index).cloned(),
+            Line::Group { index, members } if !members.is_empty() => groups.get(*index).cloned(),
             Line::Project(r) => r.has_children.then(|| keys[r.index].clone()),
+            _ => None,
         })
         .collect()
 }
@@ -177,10 +178,15 @@ pub fn group_of(key: &str, groups: &[String]) -> Option<usize> {
     (0..groups.len()).filter(|g| inside(key, &groups[*g])).max_by_key(|g| groups[*g].len())
 }
 
-/// The rows with the groups among them: each group where the first of its projects is, with all its projects (and
-/// what is under them) after it, one level in; nothing of a collapsed group. A group with no project in it is not
-/// shown, and nor is one inside a repository listed: its repositories sit under that one.
-pub fn lines(rows: &[Row], keys: &[String], groups: &[String], collapsed: &[String]) -> Vec<Line> {
+/// Each group goes where its first project is, with its projects one level in. Empty groups requested by the caller
+/// follow the project blocks.
+pub fn lines(
+    rows: &[Row],
+    groups: &[String],
+    collapsed: &[String],
+    owner_of: impl Fn(usize) -> Option<usize>,
+    empty_groups: impl Iterator<Item = usize>,
+) -> Vec<Line> {
     // Each top-level row with what follows it until the next one.
     let mut blocks: Vec<Vec<Row>> = Vec::new();
     for row in rows {
@@ -189,7 +195,7 @@ pub fn lines(rows: &[Row], keys: &[String], groups: &[String], collapsed: &[Stri
             _ => blocks.push(vec![*row]),
         }
     }
-    let owner: Vec<Option<usize>> = blocks.iter().map(|b| if b[0].depth == 0 { group_of(&keys[b[0].index], groups) } else { None }).collect();
+    let owner: Vec<Option<usize>> = blocks.iter().map(|b| if b[0].depth == 0 { owner_of(b[0].index) } else { None }).collect();
     let mut lines = Vec::new();
     let mut shown = Vec::new();
     for (position, block) in blocks.iter().enumerate() {
@@ -210,6 +216,7 @@ pub fn lines(rows: &[Row], keys: &[String], groups: &[String], collapsed: &[Stri
             lines.extend(blocks[member].iter().map(|r| Line::Project(Row { depth: r.depth + 1, ..*r })));
         }
     }
+    lines.extend(empty_groups.filter(|i| !shown.contains(i)).map(|index| Line::Group { index, members: Vec::new() }));
     lines
 }
 
@@ -361,7 +368,7 @@ mod tests {
     fn a_block_set_aside_goes_below_the_divider_whole() {
         let keys = keys();
         let groups = vec![key(Path::new("C:\\w"))];
-        let plain = lines(&rows(&keys, &[], &[]), &keys, &[], &[]);
+        let plain = lines(&rows(&keys, &[], &[]), &[], &[], |_| None, std::iter::empty());
         let top = |line: &Line| match line {
             Line::Project(r) => keys[r.index].clone(),
             Line::Group { index, .. } => groups[*index].clone(),
@@ -373,7 +380,7 @@ mod tests {
         assert_eq!(index(&below), vec![0, 2, 4, 3]);
         assert!(sections(plain.clone(), |_| false).1.is_empty());
         // A group and everything in it.
-        let grouped = lines(&rows(&keys, &[], &[]), &keys, &groups, &[]);
+        let grouped = lines(&rows(&keys, &[], &[]), &groups, &[], |i| group_of(&keys[i], &groups), std::iter::empty());
         let (kept, below) = sections(grouped.clone(), |l| matches!(l, Line::Group { .. }));
         assert!(kept.is_empty());
         assert_eq!(below.len(), grouped.len());
@@ -392,7 +399,7 @@ mod tests {
         let groups = vec![k("C:\\g"), k("C:\\mono\\pkgs"), k("C:\\empty")];
         let shown = |collapsed: &[String]| -> Vec<String> {
             let rows = rows(&keys, &[], collapsed);
-            lines(&rows, &keys, &groups, collapsed)
+            lines(&rows, &groups, collapsed, |i| group_of(&keys[i], &groups), std::iter::empty())
                 .into_iter()
                 .map(|line| match line {
                     Line::Group { index, members } => format!("[{index}] {members:?}"),

@@ -36,7 +36,7 @@ pub struct ImageCache {
 pub fn viewer_panel(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn Platform, rect: Rect) {
     // A file opened on its own shows with no project too, where the welcome would be.
     let id = app.selected;
-    if id.is_none() && !app.viewer.loose && app.folders.is_none() {
+    if id.is_none() && !app.viewer.loose && app.folders.is_none() && app.group_in_view().is_none() {
         return;
     }
     let t = ui.theme;

@@ -23,7 +23,7 @@ use crate::paint::{Overflow, Weight};
 use crate::platform::Platform;
 use crate::text_field::FieldOutcome;
 use crate::ui::{Align, Id, Ui};
-use crate::widgets::{icon_button, splitter};
+use crate::widgets::{button, button_width, icon_button, splitter, ButtonKind};
 
 pub fn group_panel(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn Platform, folder: PathBuf, rect: Rect) {
     let t = ui.theme;
@@ -54,7 +54,19 @@ pub fn group_panel(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mu
         }
     }
     if total == 0 {
-        if members.iter().all(|id| app.project(*id).is_some_and(|p| p.has_loaded)) {
+        if members.is_empty() {
+            let mid = area.center();
+            let message = Rect::new(area.x, mid.y - t.s(68.0), area.w, t.s(56.0));
+            ui.clipped(area, |ui| {
+                components::empty_state(ui, message, Icon::Folder, &l("No repositories yet", "还没有仓库"), "");
+                let label = l("Add Repository…", "添加仓库…");
+                let width = button_width(ui, &label).min(area.w);
+                let action = Rect::new(mid.x - width / 2.0, mid.y + t.s(15.0), width, t.s(30.0));
+                if button(ui, Id::new("group-add-repository"), action, &label, ButtonKind::Secondary, true).clicked {
+                    app.show_group_repository_choices(folder, Point::new(action.x, action.bottom() + 2.0));
+                }
+            });
+        } else if members.iter().all(|id| app.project(*id).is_some_and(|p| p.has_loaded)) {
             let n = members.len();
             let detail = if n == 1 { l("1 repository in this group", "这个分组里有 1 个仓库") } else { lf!("{n} repositories in this group", "这个分组里有 {n} 个仓库") };
             components::empty_state(ui, area, Icon::CheckmarkCircle, &l("Every repository is clean", "所有仓库都很干净"), &detail);
@@ -106,14 +118,14 @@ fn tabs(app: &mut App, ui: &mut Ui, folder: &Path, total: usize, rect: Rect) {
         app.rollback_in_group(parts);
     }
     // The group's name, in what room is left.
-    let name = crate::app::group_name(folder);
+    let name = app.group_name(folder);
     let gap = t.s(8.0);
     let end = right - gap;
     if end - x > t.s(24.0) {
         let r = Rect::new(x + gap, rect.y, end - x - gap, rect.h);
         ui.label_with(r, &name, t.font(11.5), t.text3, Align::Left, Overflow::EllipsisMiddle);
         let hit = ui.interact(Id::new("group-name"), r);
-        ui.tooltip(&hit, &folder.display().to_string());
+        ui.tooltip(&hit, &app.group_description(folder));
     }
 }
 

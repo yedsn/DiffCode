@@ -151,7 +151,7 @@ impl App {
         let keys = self.project_keys();
         let top = project_tree::ancestors(index, &self.project_parents()).last().copied().unwrap_or(index);
         let groups = self.group_keys();
-        Some(project_tree::group_of(&keys[top], &groups).map(|g| groups[g].clone()).unwrap_or_else(|| keys[top].clone()))
+        Some(self.project_group_index(&keys[top], &groups).map(|g| groups[g].clone()).unwrap_or_else(|| keys[top].clone()))
     }
 
     /// The tab on screen: the group whose changes show, or the current project's.
@@ -244,7 +244,8 @@ impl App {
     pub fn close_tab(&mut self, key: &str) {
         let Some(tab) = self.project_tabs().into_iter().find(|t| t.key == key) else { return };
         match tab.kind {
-            TabKind::Group(folder, members) => self.remove_group(folder, members),
+            TabKind::Group(folder, _) if self.is_manual_group(&folder) => self.ungroup(folder),
+            TabKind::Group(folder, _) => self.remove_group(folder),
             TabKind::Project(id) => {
                 let Some(root) = self.project(id) else { return };
                 let (root_url, name) = (root.url.clone(), root.name.clone());

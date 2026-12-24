@@ -564,6 +564,8 @@ pub struct Settings {
     /// Plain folders the user added (not repositories themselves): the repositories in each are listed under it as
     /// a group (#32).
     pub groups: Vec<PathBuf>,
+    pub group_names: BTreeMap<String, String>,
+    pub manual_group_members: BTreeMap<String, String>,
     /// Repositories taken out of the list that are inside a project or a group still there: a refresh, which lists
     /// what it finds in it, leaves these out (#121). Adding one again takes it off this list.
     pub removed: Vec<PathBuf>,
@@ -660,11 +662,13 @@ fn values<'a>(groups: &'a [(String, Vec<String>)], key: &str) -> &'a [String] {
 }
 
 /// What a window of one folder's repositories never writes.
-const MAIN_WINDOW_KEYS: [&str; 12] = [
+const MAIN_WINDOW_KEYS: [&str; 14] = [
     "project",
     "selectedProject",
     "collapsed",
     "group",
+    "groupName",
+    "groupMember",
     "removed",
     "inactive",
     "inactiveFolded",
@@ -792,6 +796,8 @@ impl Default for Settings {
             selected_project: None,
             collapsed: Vec::new(),
             groups: Vec::new(),
+            group_names: BTreeMap::new(),
+            manual_group_members: BTreeMap::new(),
             removed: Vec::new(),
             window: None,
             recent_actions: Vec::new(),
@@ -866,6 +872,16 @@ impl Settings {
                 "project" => s.projects.push(PathBuf::from(v)),
                 "collapsed" => s.collapsed.push(PathBuf::from(v)),
                 "group" => s.groups.push(PathBuf::from(v)),
+                "groupName" => {
+                    if let Some((group, name)) = v.split_once('\t') {
+                        s.group_names.insert(group.to_string(), name.to_string());
+                    }
+                }
+                "groupMember" => {
+                    if let Some((group, project)) = v.split_once('\t') {
+                        s.manual_group_members.insert(project.to_string(), group.to_string());
+                    }
+                }
                 "removed" => s.removed.push(PathBuf::from(v)),
                 "inactive" => s.inactive.push(PathBuf::from(v)),
                 "recentAction" => s.recent_actions.push(v.to_string()),
@@ -1238,6 +1254,12 @@ impl Settings {
         }
         for p in &self.groups {
             put("group", p.display().to_string());
+        }
+        for (group, name) in &self.group_names {
+            put("groupName", format!("{group}\t{name}"));
+        }
+        for (project, group) in &self.manual_group_members {
+            put("groupMember", format!("{group}\t{project}"));
         }
         for p in &self.removed {
             put("removed", p.display().to_string());

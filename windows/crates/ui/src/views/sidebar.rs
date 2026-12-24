@@ -141,18 +141,32 @@ pub fn sidebar(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dy
 
 /// The button that adds a project; right-click for one over SSH.
 pub(super) fn add_button(app: &mut App, ui: &mut Ui, b: Rect) {
-    let tip = app.tip(l("Add Project", "添加项目"), "project.add") + &l(" · right-click for SSH", " · 右键可通过 SSH 添加");
+    let tip = app.tip(l("Add Project", "添加项目"), "project.add") + &add_menu_hint(app);
     let add = icon_button(ui, Id::new("add-project"), b, Icon::Add, &tip, true, false);
     if add.clicked {
         app.present_add_project();
     }
     if add.secondary {
-        let items = vec![
-            MenuItem::new(l("Add Project…", "添加项目…"), |app| app.present_add_project()).shortcut("Ctrl+N"),
-            MenuItem::new(l("Add Repository over SSH…", "通过 SSH 添加仓库…"), |app| app.present_add_ssh_project()),
-        ];
+        let items = add_menu_items(app);
         app.open_menu(ui.mouse(), items);
     }
+}
+
+pub(super) fn add_menu_hint(app: &App) -> String {
+    if app.is_main_window() {
+        l(" · right-click for groups or SSH", " · 右键可新建分组或通过 SSH 添加")
+    } else {
+        l(" · right-click for SSH", " · 右键可通过 SSH 添加")
+    }
+}
+
+pub(super) fn add_menu_items(app: &App) -> Vec<MenuItem> {
+    let mut items = vec![MenuItem::new(l("Add Project…", "添加项目…"), |app| app.present_add_project()).shortcut("Ctrl+N")];
+    if app.is_main_window() {
+        items.push(MenuItem::new(l("New Project Group…", "新建项目分组…"), |app| app.ask_new_project_group()));
+    }
+    items.push(MenuItem::new(l("Add Repository over SSH…", "通过 SSH 添加仓库…"), |app| app.present_add_ssh_project()));
+    items
 }
 
 /// The search over the projects: by name, and for a repository inside another by its path from there. Up and Down
@@ -284,7 +298,9 @@ pub(super) fn projects(app: &mut App, vs: &mut ViewState, ui: &mut Ui, rect: Rec
     let scroll = vs.scroll(Id::new("projects").with(salt));
     if tab.is_none() && std::mem::take(&mut app.reveal_selected_project) {
         // The selected project in sight, as a search that ended leaves the whole list.
-        let at = items.iter().position(|s| matches!(s.kind, Item::Project(id, ..) if Some(id) == app.selected));
+        let group = app.selected_group.as_ref().map(|g| project_tree::key(g));
+        let at = items.iter().position(|s| group.as_ref().is_some_and(|g| *g == s.key))
+            .or_else(|| items.iter().position(|s| matches!(s.kind, Item::Project(id, ..) if Some(id) == app.selected)));
         if let Some(i) = at {
             scroll.offset = scroll.offset.min(tops[i]).max(tops[i] + row_h + BOTTOM_PADDING - rect.h);
         }
@@ -316,7 +332,7 @@ pub(super) fn projects(app: &mut App, vs: &mut ViewState, ui: &mut Ui, rect: Rec
             .iter()
             .zip(&tops)
             .filter(|(s, _)| s.aside == below && s.top.is_some())
-            .map(|(s, top)| (s.top.as_ref().map(|(roots, _)| roots[0]).unwrap_or_default(), *top))
+            .filter_map(|(s, top)| s.top.as_ref()?.0.first().map(|id| (*id, *top)))
             .collect();
         drag.aside = below;
         if below && folded {
@@ -548,15 +564,19 @@ fn group_row(app: &mut App, ui: &mut Ui, folder: &Path, members: &[usize], row: 
     let left = row.x + t.s(8.0);
     let gutter = Rect::new(left - t.s(5.0), row.y, t.s(16.0), row.h);
     // The arrow folds the repositories away in the sidebar; a click elsewhere shows all their changes.
-    let hit = ui.interact(Id::new("group-fold").with(&key), gutter);
-    let s = t.s(10.0);
-    let icon = if collapsed { Icon::ChevronRight } else { Icon::ChevronDown };
-    ui.icon(icon, Rect::new(gutter.center().x - s / 2.0, gutter.center().y - s / 2.0, s, s), if hit.hovered { t.text } else { t.text3 });
-    ui.tooltip(&hit, &if collapsed { l("Expand", "展开") } else { l("Collapse", "折叠") });
-    let arrow_hit = hit.hovered;
-    if hit.clicked {
-        app.toggle_group_collapsed(folder.to_path_buf());
-    }
+    let arrow_hit = if members.is_empty() {
+        false
+    } else {
+        let hit = ui.interact(Id::new("group-fold").with(&key), gutter);
+        let s = t.s(10.0);
+        let icon = if collapsed { Icon::ChevronRight } else { Icon::ChevronDown };
+        ui.icon(icon, Rect::new(gutter.center().x - s / 2.0, gutter.center().y - s / 2.0, s, s), if hit.hovered { t.text } else { t.text3 });
+        ui.tooltip(&hit, &if collapsed { l("Expand", "展开") } else { l("Collapse", "折叠") });
+        if hit.clicked {
+            app.toggle_group_collapsed(folder.to_path_buf());
+        }
+        hit.hovered
+    };
     let avatar = t.s(24.0);
     let mark = Rect::new(gutter.right() + t.s(3.0), row.center().y - avatar / 2.0, avatar, avatar);
     ui.round(mark, avatar * 0.28, t.chip);
@@ -568,7 +588,7 @@ fn group_row(app: &mut App, ui: &mut Ui, folder: &Path, members: &[usize], row: 
         let b = badge(ui, right, row.center().y, &changes.to_string(), fill, color);
         right = b.x - t.s(4.0);
     }
-    let name = app::group_name(folder);
+    let name = app.group_name(folder);
     let name_rect = Rect::new(text_x, row.y + t.s(4.0), (right - text_x).max(0.0), t.s(17.0));
     let marks = project_tree::match_positions(&name, picks.query);
     components::fuzzy_label(ui, name_rect, &name, &marks, 0, t.text, t.font_w(13.0, Weight::Medium), Overflow::Ellipsis);
@@ -577,7 +597,7 @@ fn group_row(app: &mut App, ui: &mut Ui, folder: &Path, members: &[usize], row: 
     if searching {
         ui.round(row, t.s(8.0), t.sidebar.alpha(0.5));
     }
-    let mut tip = folder.display().to_string();
+    let mut tip = app.group_description(folder);
     if changes > 0 {
         tip.push('\n');
         tip.push_str(&lf!("{changes} changes in its repositories", "其中各仓库共有 {changes} 处改动"));
@@ -594,7 +614,7 @@ fn group_row(app: &mut App, ui: &mut Ui, folder: &Path, members: &[usize], row: 
         }
     }
     if r.secondary && !picked_menu(app, &key, picks, ui.mouse()) {
-        group_menu(app, folder.to_path_buf(), members.to_vec(), ui.mouse());
+        group_menu(app, folder.to_path_buf(), ui.mouse());
     }
     r
 }
@@ -619,26 +639,44 @@ fn picked_menu(app: &mut App, key: &str, picks: Picks, at: Point) -> bool {
     true
 }
 
-pub(super) fn group_menu(app: &mut App, folder: PathBuf, members: Vec<usize>, at: Point) {
+pub(super) fn group_menu(app: &mut App, folder: PathBuf, at: Point) {
     let collapsed = app.is_group_collapsed(&folder);
-    let path = folder.display().to_string();
+    let empty = app.group_projects(&folder).is_empty();
+    let manual = app.is_manual_group(&folder);
     let show = folder.clone();
     let aside = app.is_set_aside(&folder);
     let set = folder.clone();
-    let (a, b, c, d, e, f) = (folder.clone(), folder.clone(), folder.clone(), folder.clone(), folder.clone(), folder);
-    let items = vec![
-        MenuItem::new(l("Show Changes of All Repositories", "查看所有仓库的改动"), move |app| app.select_group(show)),
-        MenuItem::new(if collapsed { l("Expand", "展开") } else { l("Collapse", "折叠") }, move |app| app.toggle_group_collapsed(a)),
+    let rename = folder.clone();
+    let refresh = folder.clone();
+    let delete = folder.clone();
+    let mut items = vec![
+        MenuItem::new(l("Show Changes of All Repositories", "查看所有仓库的改动"), move |app| app.select_group(show)).disabled(empty),
+        MenuItem::new(l("Rename Group…", "重命名分组…"), move |app| app.ask_rename_project_group(rename)),
         MenuItem::new(if aside { l("Move Out of Less Used", "移出不常用") } else { l("Move to Less Used", "移到不常用") }, move |app| app.set_aside(set, !aside)),
-        MenuItem::new(l("Reveal in File Explorer", "在资源管理器中显示"), move |app| app.requests.push(PlatformRequest::Reveal(b))),
-        MenuItem::new(l("Copy Path", "复制路径"), move |app| app.copy_text(path)),
-        MenuItem::new(l("Refresh", "刷新"), move |app| app.refresh_group(c)),
-        MenuItem::separator(),
-        MenuItem::new(l("Open Terminal Here", "在这里打开终端"), move |app| app.open_terminal_in_group(f)),
-        MenuItem::separator(),
-        MenuItem::new(l("Ungroup", "取消分组"), move |app| app.ungroup(d)),
-        MenuItem::new(l("Remove from DiffCode…", "从 DiffCode 中移除…"), move |app| app.remove_group(e, members)),
     ];
+    if !empty {
+        let fold = folder.clone();
+        items.push(MenuItem::new(if collapsed { l("Expand", "展开") } else { l("Collapse", "折叠") }, move |app| app.toggle_group_collapsed(fold)));
+    }
+    if manual {
+        let add = folder.clone();
+        items.push(MenuItem::new(l("Add Repository to Group…", "添加仓库到分组…"), move |app| app.show_group_repository_choices(add, at)));
+    } else {
+        let reveal = folder.clone();
+        let terminal = folder.clone();
+        let path = folder.display().to_string();
+        items.extend([
+            MenuItem::new(l("Reveal in File Explorer", "在资源管理器中显示"), move |app| app.requests.push(PlatformRequest::Reveal(reveal))),
+            MenuItem::new(l("Copy Path", "复制路径"), move |app| app.copy_text(path)),
+            MenuItem::new(l("Open Terminal Here", "在这里打开终端"), move |app| app.open_terminal_in_group(terminal)),
+        ]);
+    }
+    items.push(MenuItem::new(l("Refresh", "刷新"), move |app| app.refresh_group(refresh)).disabled(empty));
+    items.push(MenuItem::separator());
+    items.push(MenuItem::new(l("Delete Group", "删除分组"), move |app| app.ungroup(delete)));
+    if !manual {
+        items.push(MenuItem::new(l("Remove Group and Repositories…", "移除分组及仓库…"), move |app| app.remove_group(folder)));
+    }
     app.open_menu(at, items);
 }
 
@@ -931,6 +969,12 @@ pub(super) fn project_menu(app: &mut App, id: ProjectId, at: Point, has_children
     }
     // A work tree git lists follows git: nothing to order or to remove here.
     if !derived {
+        if app.can_move_to_project_group(id) && app.settings.groups.iter().any(|group| app.is_manual_group(group)) {
+            items.push(MenuItem::new(l("Move to Group…", "移到分组…"), move |app| app.show_project_group_choices(id, at)));
+            if app.can_leave_manual_group(id) {
+                items.push(MenuItem::new(l("Remove from Group", "移出分组"), move |app| app.leave_manual_group(id)));
+            }
+        }
         items.extend([
             MenuItem::new(l("Move Up", "上移"), move |app| app.move_project(id, -1)).disabled(!up),
             MenuItem::new(l("Move Down", "下移"), move |app| app.move_project(id, 1)).disabled(!down),

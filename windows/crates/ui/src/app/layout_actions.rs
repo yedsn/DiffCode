@@ -14,7 +14,8 @@ impl App {
             .into_iter()
             .filter(|r| match r {
                 Region::Sidebar | Region::Viewer => true,
-                Region::List | Region::Graph => project,
+                Region::List => project || self.group_in_view().is_some(),
+                Region::Graph => project,
                 Region::Terminal => project && self.has_terminal(),
             })
             .collect()
