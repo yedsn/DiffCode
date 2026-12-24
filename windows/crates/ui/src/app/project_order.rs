@@ -32,7 +32,7 @@ impl App {
     }
 
     /// Every project, as the sidebar lists them.
-    pub(super) fn projects_as_listed(&self) -> Vec<ProjectId> {
+    pub(crate) fn projects_as_listed(&self) -> Vec<ProjectId> {
         let Some(order) = self.project_reading_order() else { return self.projects.iter().map(|p| p.id).collect() };
         let keys = self.project_keys();
         let rows = project_tree::rows_in(&keys, &self.project_owners(), &[], Some(&order));

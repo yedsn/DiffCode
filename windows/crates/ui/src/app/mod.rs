@@ -49,6 +49,7 @@ pub mod ssh_projects;
 pub mod stash_actions;
 pub mod staging_actions;
 pub mod worktrees;
+pub(crate) mod vscode_launch;
 pub mod terminal;
 pub mod folder_comparison;
 pub mod text_comparison;
@@ -439,6 +440,7 @@ pub struct App {
     pub wsl_distros: Option<Vec<String>>,
     /// What the views remember between frames (scroll positions and the like).
     pub views: crate::views::ViewState,
+    pub(crate) vscode_launch: vscode_launch::Panel,
     /// A folder is being dragged over the window.
     pub drop_targeted: bool,
     /// Width the window's caption buttons take at the right of the top bar (0 with a system title bar).
@@ -576,6 +578,7 @@ impl App {
             git_missing: false,
             wsl_distros: None,
             views: Default::default(),
+            vscode_launch: Default::default(),
             drop_targeted: false,
             caption_width: 0.0,
             update: Default::default(),
@@ -1971,6 +1974,7 @@ impl App {
         self.selected_group = None;
         self.project_picks.clear();
         self.leave_loose_file();
+        self.terminals.home_tab_project = None;
         if self.selected != Some(id) {
             self.selected = Some(id);
             self.persist_projects();

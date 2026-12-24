@@ -86,6 +86,14 @@ pub fn sidebar(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dy
     ui.hline(footer.x, footer.y, footer.w, t.hairline.alpha(0.5));
     sidebar_footer(app, ui, footer);
 
+    if cfg!(windows) && app.vscode_launch.open {
+        app.update_vscode_launch();
+        let height = t.s(210.0).min(area.h * 0.4);
+        let run = area.take_bottom(height);
+        ui.hline(run.x, run.y, run.w, t.hairline);
+        ui.clipped(run, |ui| super::vscode_launch::panel(app, vs, ui, run));
+    }
+
     let shows_tree = app.current_project().is_some() && !app.needs_missing_git() && !app.settings.tree_in_list;
     if tabs {
         // The tab's projects take the room they need, over the file tree up to about a third, and scroll past that.
@@ -790,18 +798,27 @@ fn project_row(
         let b = badge(ui, right, row.center().y, &count.to_string(), fill, color);
         right = b.x - t.s(4.0);
     }
-    // A terminal is open here; orange once it rings for attention (an agent waiting on you).
-    if app.terminals.has_sessions(id) {
+    let terminals = app.terminals.for_project(id).count();
+    if terminals > 0 {
         let waiting = app.terminals.needs_attention(id);
+        let cy = row.center().y;
+        let color = if waiting { Color::hex(if t.dark { 0xFF9F0A } else { 0xFF9500 }) } else { t.text2 };
+        let count = badge(ui, right, cy, &terminals.to_string(), t.chip, color);
         let s = t.s(14.0);
-        let icon = Rect::new(right - s, row.center().y - s / 2.0, s, s);
-        let color = if waiting { Color::hex(if t.dark { 0xFF9F0A } else { 0xFF9500 }) } else { t.text3 };
+        let icon = Rect::new(count.x - t.s(3.0) - s, cy - s / 2.0, s, s);
         ui.icon(Icon::WindowConsole, icon, color);
-        let hover = ui.interact(Id::new("project-terminal").with(id), icon.inset(-t.s(3.0)));
-        let tip = if waiting { l("A terminal here wants attention", "这里有终端在等你") } else { l("Has open terminals", "有打开的终端") };
+        let hover = ui.interact(Id::new("project-terminal").with(id), Rect::new(icon.x, row.y, right - icon.x, row.h));
+        let mut tip = if terminals == 1 { l("1 open terminal", "1 个打开的终端") } else { lf!("{terminals} open terminals", "{terminals} 个打开的终端") };
+        if waiting {
+            tip.push_str(&l(" · A terminal wants attention", " · 有终端在等你"));
+        }
         ui.tooltip(&hover, &tip);
         if hover.clicked {
-            app.select(id);
+            if let Some(session) = app.active_terminal(id) {
+                app.select(id);
+                app.terminals.visible = true;
+                app.focus_terminal_session(session);
+            }
         }
         right = icon.x - t.s(4.0);
     }
@@ -1009,6 +1026,11 @@ fn sidebar_footer(app: &mut App, ui: &mut Ui, rect: Rect) {
     let size = Size::new(t.s(26.0), t.s(24.0));
     let settings = Rect::new(rect.right() - t.s(8.0) - size.w, rect.center().y - size.h / 2.0, size.w, size.h);
     let keymap = settings.offset(-(size.w + t.s(2.0)), 0.0);
+    let run = keymap.offset(-(size.w + t.s(2.0)), 0.0);
+    if cfg!(windows) && icon_button(ui, Id::new("footer-run"), run, Icon::Play, &l("Run", "运行"), true, app.vscode_launch.open).clicked {
+        app.toggle_vscode_launch();
+        ui.request_repaint();
+    }
     if icon_button(ui, Id::new("footer-keymap"), keymap, Icon::Keyboard, &app.tip(l("Keymap", "快捷键"), "help.keymap"), true, false).clicked {
         app.present(Popup::Keymap);
     }
@@ -1033,7 +1055,7 @@ fn sidebar_footer(app: &mut App, ui: &mut Ui, rect: Rect) {
         let font = t.font_w(11.0, Weight::Semibold);
         let glyph = t.s(12.0);
         let full = t.s(8.0) + glyph + t.s(4.0) + ui.text_width(&text, font).ceil() + t.s(9.0);
-        let right = keymap.x - t.s(6.0);
+        let right = if cfg!(windows) { run.x } else { keymap.x } - t.s(6.0);
         let w = if right - full >= label.right() + t.s(8.0) { full } else { t.s(26.0) };
         let r = Rect::new(right - w, rect.center().y - t.s(11.0), w, t.s(22.0));
         let hit = ui.interact(Id::new("footer-update"), r);

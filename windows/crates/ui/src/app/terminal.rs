@@ -50,16 +50,15 @@ pub struct Terminals {
     pub dragging_divider: bool,
     /// The tab picked last, in the list or by typing in it.
     pub selected: Option<TabId>,
-    /// The project that was current when a tab of no project was picked: outside the maximized panel, that tab shows
-    /// while this project is current.
-    home_tab_project: Option<ProjectId>,
+    /// The project from which the standalone Home terminals were opened.
+    pub(super) home_tab_project: Option<ProjectId>,
     /// The panel fills the window, over everything else; back, it is where and as big as it was.
     pub maximized: bool,
     /// The panel is growing to fill the window (true) or shrinking back (false), since then. Its terminal keeps its size
     /// until the move ends, so the program in it redraws once.
     pub motion: Option<(Instant, bool)>,
-    /// How far the tab list is scrolled.
-    pub tab_scroll: crate::widgets::Scroll,
+    /// How far the terminal list for this project or Home is scrolled.
+    pub tab_scroll: (Option<ProjectId>, crate::widgets::Scroll),
     last_active: HashMap<ProjectId, TabId>,
     /// Tabs open when DiffCode last quit (#88), each opened again the first time its project's terminal shows, so
     /// projects not looked at start no shell.
@@ -236,11 +235,11 @@ impl App {
     }
 
     pub fn terminal_has_focus(&self) -> bool {
-        self.terminals.focused(self.focus).is_some()
+        self.focused_terminal().is_some()
     }
 
     fn focused_terminal(&self) -> Option<SessionId> {
-        self.terminals.focused(self.focus)
+        self.terminals.focused(self.focus).filter(|id| self.terminals.session(*id).is_some_and(|s| s.project == self.terminal_project_in_panel()))
     }
 
     /// Every tab, in the order the sidebar lists their projects, those of no project last; a project's own in the order
@@ -258,20 +257,18 @@ impl App {
         tabs.into_iter().map(|t| t.2).collect()
     }
 
-    /// The tab the panel shows. Maximized, the one picked last, whatever it belongs to. Otherwise the one picked last
-    /// while it belongs to the current project (a tab of no project: while the project it was picked in is current),
-    /// else the current project's own.
+    /// The current project, or Home when a standalone terminal was explicitly picked there.
+    pub fn terminal_project_in_panel(&self) -> Option<ProjectId> {
+        let home = self.terminals.home_tab_project == self.selected
+            && self.terminals.selected.and_then(|id| self.terminals.tab(id)).is_some_and(|tab| tab.project.is_none());
+        if home { None } else { self.selected }
+    }
+
+    /// The current project's last tab, or the selected standalone Home tab.
     pub fn shown_tab(&self) -> Option<TabId> {
-        let picked = self.terminals.selected.and_then(|id| self.terminals.tab(id));
-        if self.terminals.maximized {
-            return picked.map(|t| t.id).or_else(|| self.terminal_tabs().first().copied());
-        }
-        if let Some(t) = picked {
-            if t.project.or(self.terminals.home_tab_project).is_some_and(|p| Some(p) == self.selected) {
-                return Some(t.id);
-            }
-        }
-        self.selected.and_then(|p| self.active_terminal_tab(p))
+        let project = self.terminal_project_in_panel();
+        self.terminals.selected.filter(|id| self.terminals.tab(*id).is_some_and(|t| t.project == project))
+            .or_else(|| project.and_then(|p| self.active_terminal_tab(p)))
     }
 
     /// The terminal of the tab that shows; of several panes, the one used last.
@@ -279,16 +276,10 @@ impl App {
         self.shown_tab().and_then(|id| self.terminals.tab(id)).map(|t| t.active)
     }
 
-    /// Whether the panel lists its tabs (#76). With one terminal in each project the list only repeats the sidebar's
-    /// projects, so it goes; it comes back with a second terminal in a project. A home folder's tab doesn't bring it:
-    /// people seldom work there. Maximized or with the sidebar hidden it always shows: there it is the way to the
-    /// other tabs.
-    pub fn terminal_list_shown(&self) -> bool {
-        if self.terminals.maximized || !self.sidebar_visible {
-            return true;
-        }
-        let mut seen = std::collections::HashSet::new();
-        self.terminals.tabs.iter().any(|t| t.project.is_some_and(|p| !seen.insert(p)))
+    /// Tabs shown in the panel and reached by its shortcuts, in display order.
+    pub fn terminal_tabs_in_panel(&self) -> Vec<TabId> {
+        let project = self.terminal_project_in_panel();
+        self.terminals.tabs.iter().filter(|t| t.project == project).map(|t| t.id).collect()
     }
 
     /// The terminal commands act on in a project: the focused one, else the one last used there.
@@ -319,8 +310,7 @@ impl App {
             Some(project) => {
                 self.terminals.last_active.insert(project, tab);
             }
-            None if !self.terminals.maximized => self.terminals.home_tab_project = self.selected,
-            None => {}
+            None => self.terminals.home_tab_project = self.selected,
         }
     }
 
@@ -378,7 +368,10 @@ impl App {
         let folders = saved.panes.clone().unwrap_or_else(|| PaneTree::Pane(saved.directory.display().to_string()));
         let panes = folders.map(&mut |folder| {
             let folder = PathBuf::from(folder);
-            self.make_session(project, if folder.is_dir() { folder } else { fallback.to_path_buf() })
+            // Only the remote shell can check an SSH directory. Keep the saved path on the project's host.
+            let remote = crate::core::ssh::location(&folder).zip(crate::core::ssh::location(fallback))
+                .is_some_and(|(folder, root)| folder.target == root.target);
+            self.make_session(project, if remote || folder.is_dir() { folder } else { fallback.to_path_buf() })
         });
         let ids = panes.panes();
         let active = ids.get(saved.active_pane).copied().unwrap_or(ids[0]);
@@ -649,23 +642,18 @@ impl App {
         }
     }
 
-    /// A tab was picked in the list, by its number or by stepping. Outside the maximized panel, a tab of another project
-    /// shows that project, as picking it in the sidebar would; maximized, that waits until the panel goes back.
+    /// A tab was picked in the list, by a shortcut, or from a notification. Go to its project if needed.
     pub fn select_terminal(&mut self, id: TabId) {
         let Some((project, active)) = self.terminals.tab(id).map(|t| (t.project, t.active)) else { return };
-        if !self.terminals.maximized {
-            match project {
-                Some(p) if Some(p) != self.selected && self.project(p).is_some() => self.select(p),
-                None => self.terminals.home_tab_project = self.selected,
-                _ => {}
-            }
+        if let Some(project) = project.filter(|p| Some(*p) != self.selected && self.project(*p).is_some()) {
+            self.select(project);
         }
         self.focus_terminal_session(active);
     }
 
     /// Alt+1 to Alt+9 in a terminal: the tab at that place in the list.
     pub fn select_terminal_number(&mut self, number: usize) {
-        if let Some(id) = number.checked_sub(1).and_then(|i| self.terminal_tabs().get(i).copied()) {
+        if let Some(id) = number.checked_sub(1).and_then(|i| self.terminal_tabs_in_panel().get(i).copied()) {
             self.select_terminal(id);
         }
     }
@@ -673,7 +661,7 @@ impl App {
     /// With a terminal focused, Ctrl+Tab (and Alt+Left/Right) walks the tabs. Returns whether one had the keyboard.
     pub fn cycle_terminal(&mut self, delta: i32) -> bool {
         let Some(focused) = self.focused_terminal() else { return false };
-        let tabs = self.terminal_tabs();
+        let tabs = self.terminal_tabs_in_panel();
         let current = self.terminals.tab_of(focused).map(|t| t.id);
         if let Some(index) = tabs.iter().position(|id| Some(*id) == current) {
             if tabs.len() > 1 {
@@ -684,8 +672,7 @@ impl App {
         true
     }
 
-    /// Ctrl+Shift+' or the panel's button: the terminals fill the window, and go back. Back, the project of the tab
-    /// picked meanwhile becomes the current one.
+    /// Ctrl+Shift+' or the panel's button: the terminals fill the window, and go back.
     pub fn toggle_maximized_terminal(&mut self) {
         if self.terminals.motion.is_some() {
             return;
@@ -722,16 +709,10 @@ impl App {
         if !self.terminals.maximized {
             return;
         }
-        let picked = self.terminals.selected.and_then(|id| self.terminals.tab(id)).map(|t| (t.active, t.project));
-        match picked {
-            Some((_, Some(p))) if Some(p) != self.selected && self.project(p).is_some() => self.select(p),
-            Some((_, None)) => self.terminals.home_tab_project = self.selected,
-            _ => {}
-        }
         self.terminals.maximized = false;
         if animated {
             self.terminals.motion = Some((Instant::now(), false));
-            if let Some((id, _)) = picked {
+            if let Some(id) = self.shown_terminal() {
                 if self.focused_terminal().is_none_or(|f| f == id) {
                     self.focus_terminal_session(id);
                 }
@@ -936,12 +917,10 @@ impl App {
         }
     }
 
-    /// Drops a tab whose terminals have ended, and the keyboard moves on. Maximized, to the tab below it in the list
-    /// (above, for the last); otherwise to the project's next tab. With none the panel stays, empty for this project,
-    /// while other projects' tabs are in its list (#75), and goes with the last tab.
+    /// Drops a tab whose terminals have ended, and the keyboard moves to another tab in the current panel.
+    /// With none the panel stays empty while other projects still have tabs, and goes with the last tab (#75).
     fn drop_terminal_tab(&mut self, id: TabId) {
         let Some(index) = self.terminals.tabs.iter().position(|t| t.id == id) else { return };
-        let before = self.terminal_tabs();
         let was_shown = self.shown_tab() == Some(id);
         let was_focused = self.focused_terminal().is_some_and(|f| self.terminals.tabs[index].panes.contains(&f));
         let tab = self.terminals.tabs.remove(index);
@@ -955,43 +934,23 @@ impl App {
         if self.terminals.selected == Some(id) {
             self.terminals.selected = None;
         }
-        if self.terminals.maximized {
-            if self.terminals.sessions.is_empty() {
-                self.terminals.maximized = false;
-                self.terminals.motion = None;
-                self.terminals.visible = false;
-                self.ensure_something_shows();
-                if was_focused {
-                    self.focus_after_hiding();
-                }
-                return;
-            }
-            if !was_shown {
-                return;
-            }
-            let after = self.terminal_tabs();
-            let place = before.iter().position(|t| *t == id).unwrap_or(0);
-            let next = after[place.min(after.len() - 1)];
-            self.terminals.selected = Some(next);
-            if was_focused {
-                self.focus_tab(next);
-            }
-            return;
-        }
         if !was_shown {
             return;
         }
-        if let Some(next) = self.selected.and_then(|p| self.active_terminal_tab(p)) {
+        let next_home = if project.is_none() { self.terminals.tabs.iter().rfind(|t| t.project.is_none()).map(|t| t.id) } else { None };
+        if let Some(next) = next_home.or_else(|| self.selected.and_then(|p| self.active_terminal_tab(p))) {
             self.terminals.selected = Some(next);
             if was_focused {
                 self.focus_tab(next);
             }
-        } else if !self.terminal_tabs().is_empty() {
-            // Only the tab closed goes: the list keeps the others, and the panel offers a new tab here.
+        } else if !self.terminals.tabs.is_empty() {
+            // Only this project's tab closed; the panel offers a new tab here.
             if was_focused {
                 self.focus_after_hiding();
             }
         } else {
+            self.terminals.maximized = false;
+            self.terminals.motion = None;
             self.terminals.visible = false;
             // The terminals may have been all that showed (#43): then the viewer comes back.
             self.ensure_something_shows();
@@ -1144,8 +1103,7 @@ impl App {
         }
     }
 
-    /// Which program each tab is running, checked only while the panel, which lists them all, is on screen, or a command's
-    /// end is waited for (#134).
+    /// Which program each tab is running, checked while the terminal panel is on screen or a command's end is waited for (#134).
     pub fn poll_terminals(&mut self, platform: &mut dyn Platform) {
         let now = Instant::now();
         let every = match self.terminals.visible {
@@ -1339,6 +1297,104 @@ mod tests {
     }
 
     #[test]
+    fn tabs_and_shortcuts_follow_the_project_in_every_layout() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = two_projects(dir.path());
+        let first = app.open_terminal(1, None).unwrap();
+        let split = app.split_terminal(PaneAxis::Row).unwrap();
+        let second = app.open_terminal(1, None).unwrap();
+        let other = app.open_terminal_with(2, None, false).unwrap();
+        let tab = |app: &App, session| app.terminals.tab_of(session).unwrap().id;
+        let (first_tab, second_tab, other_tab) = (tab(&app, first), tab(&app, second), tab(&app, other));
+
+        assert_eq!(app.terminal_tabs_in_panel(), [first_tab, second_tab]);
+        assert_eq!(app.terminals.for_project(1).count(), 3);
+        assert_eq!(app.terminals.for_project(2).count(), 1);
+        app.select_terminal_number(3);
+        assert_eq!(app.selected, Some(1));
+        app.select_terminal_number(1);
+        assert_eq!(app.shown_terminal(), Some(split));
+        app.focus = app.focus_request;
+        assert!(app.cycle_terminal(-1));
+        assert_eq!(app.shown_terminal(), Some(second));
+
+        app.select(2);
+        assert_eq!(app.terminal_tabs_in_panel(), [other_tab]);
+        assert_eq!(app.shown_terminal(), Some(other));
+        app.close_terminal_session(other);
+        assert!(app.terminal_tabs_in_panel().is_empty());
+        assert_eq!(app.terminals.for_project(2).count(), 0);
+        assert!(app.terminals.visible);
+
+        app.select(1);
+        assert_eq!(app.shown_terminal(), Some(second));
+        let other = app.open_terminal_with(2, None, false).unwrap();
+        app.sidebar_visible = false;
+        assert_eq!(app.terminal_tabs_in_panel(), [first_tab, second_tab]);
+        app.sidebar_visible = true;
+        app.toggle_maximized_terminal();
+        assert_eq!(app.terminal_tabs_in_panel(), [first_tab, second_tab]);
+        app.select(2);
+        assert_eq!(app.terminal_tabs_in_panel(), [tab(&app, other)]);
+        assert_eq!(app.shown_terminal(), Some(other));
+        app.close_terminal_session(other);
+        assert_eq!(app.shown_terminal(), None);
+        assert!(app.terminal_tabs_in_panel().is_empty());
+        app.leave_maximized_terminal();
+        assert_eq!(app.selected, Some(2));
+        assert_eq!(app.terminals.for_project(1).count(), 3);
+
+        let home = app.open_terminal_home();
+        assert_eq!(app.terminal_tabs_in_panel(), [tab(&app, home)]);
+        app.select(1);
+        assert_eq!(app.terminal_tabs_in_panel(), [first_tab, second_tab]);
+    }
+
+    #[test]
+    fn ssh_tabs_follow_the_repository_and_restore_the_remote_directory() {
+        use crate::app::project::Project;
+        use crate::core::ssh;
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = two_projects(dir.path());
+        let remote = PathBuf::from("ssh://dev@repo.test:2222/srv/shop");
+        let sibling = PathBuf::from("ssh://dev@repo.test:2222/srv/blog");
+        let subdir = ssh::location(&remote).unwrap().sibling("/srv/shop/dev tools");
+        app.projects.extend([Project::new(3, remote.clone()), Project::new(4, sibling.clone())]);
+
+        let local = app.open_terminal(1, None).unwrap();
+        app.open_terminal_in_project(3);
+        let shell = app.shown_terminal().unwrap();
+        let tools = app.open_terminal(3, Some(subdir.clone())).unwrap();
+        let remote_tab = app.terminals.tab_of(tools).unwrap().id;
+        let session = app.terminals.session(tools).unwrap();
+        assert_eq!(session.directory, subdir);
+        assert!(session.shell.args.iter().any(|arg| arg == "dev@repo.test"));
+        assert!(session.shell.args.last().unwrap().contains("/srv/shop/dev tools"));
+
+        app.open_terminal_in_project(4);
+        let other = app.shown_terminal().unwrap();
+        assert_eq!(app.terminal_tabs_in_panel(), [app.terminals.tab_of(other).unwrap().id]);
+        assert_eq!(app.terminals.for_project(3).count(), 2);
+        app.select(1);
+        assert_eq!(app.shown_terminal(), Some(local));
+        app.select(3);
+        assert_eq!(app.terminal_tabs_in_panel(), [app.terminals.tab_of(shell).unwrap().id, remote_tab]);
+        assert_eq!(app.shown_terminal(), Some(tools));
+
+        let saved = app.terminal_tabs_to_save();
+        let mut reopened = two_projects(dir.path());
+        reopened.projects.extend([Project::new(3, remote), Project::new(4, sibling)]);
+        reopened.terminals.pending_tabs = saved;
+        reopened.selected = Some(3);
+        assert!(reopened.restore_terminal_tabs(3));
+        let active = reopened.shown_terminal().unwrap();
+        assert_eq!(reopened.terminals.session(active).unwrap().directory, subdir);
+        assert_eq!(reopened.terminal_tabs_in_panel().len(), 2);
+        assert_eq!(reopened.terminals.pending_tabs.len(), 2);
+    }
+
+    #[test]
     fn a_split_stays_in_its_tab_and_starts_in_the_panes_folder() {
         let dir = tempfile::tempdir().unwrap();
         let mut app = two_projects(dir.path());
@@ -1346,8 +1402,7 @@ mod tests {
         let first = app.open_terminal(1, Some(folder.clone())).unwrap();
         let second = app.split_terminal(PaneAxis::Row).unwrap();
         let third = app.split_terminal(PaneAxis::Column).unwrap();
-        assert_eq!(app.terminal_tabs().len(), 1, "one row in the list");
-        assert!(!app.terminal_list_shown(), "panes are not tabs (#76)");
+        assert_eq!(app.terminal_tabs_in_panel().len(), 1, "panes are not tabs (#76)");
         let tab = app.terminals.tab_of(first).unwrap();
         assert_eq!(tab.panes.panes(), vec![first, second, third]);
         assert!(app.terminals.sessions.iter().all(|s| s.directory == folder && s.project == Some(1)));
@@ -1365,7 +1420,7 @@ mod tests {
 
         // A second tab brings the list; the first one is as it was left.
         app.open_terminal(1, None);
-        assert!(app.terminal_list_shown());
+        assert_eq!(app.terminal_tabs_in_panel().len(), 2);
         app.select_terminal_number(1);
         assert_eq!(app.shown_terminal(), Some(third));
 

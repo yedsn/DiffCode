@@ -2170,6 +2170,69 @@ mod tests {
         assert_eq!(backend.metrics(terminal), default);
     }
 
+    #[test]
+    fn settings_opens_at_supported_interface_sizes() {
+        use super::*;
+        use diffcode_ui::app::settings::{Language, ProjectOrder, Settings, SettingsSection, UI_FONT_RANGE};
+        use diffcode_ui::app::{App, Popup};
+
+        let hwnd = HWND::default();
+        let backend = Rc::new(DxBackend::new().expect("DirectWrite"));
+        let mut painter = DxPainter::new(backend.clone(), hwnd);
+        let mut platform = WinPlatform {
+            hwnd,
+            backend: backend.clone(),
+            quit: false,
+            clipboard: WinClipboard { hwnd },
+            wake: Arc::new(AtomicBool::new(false)),
+            pending_drag: None,
+            pending_command: None,
+            notes: notify::Notes::new(hwnd),
+        };
+        let mut app = App::new(Settings::default());
+        app.settings.check_updates = false;
+        app.present(Popup::Settings);
+        let mut state = UiState::default();
+        let size = Size::new(1100.0, 700.0);
+        let mut frame = |app: &mut App, event: Option<Event>| {
+            if let Some(event) = &event {
+                state.observe(event);
+            }
+            let theme = app.theme(false);
+            let mut ui = Ui::begin(&mut state, &mut painter, &*backend, &theme, event, size);
+            app.frame(&mut ui, &mut platform);
+            ui.finish();
+        };
+
+        for font_size in (UI_FONT_RANGE.0 as u32)..=(UI_FONT_RANGE.1 as u32) {
+            app.settings.ui_font_size = font_size as f32;
+            for order in ProjectOrder::ALL {
+                app.settings.project_order = order;
+                // With Windows updates available and a language change awaiting restart, General has both extra lines.
+                app.settings.language = Language::Chinese;
+                for section in SettingsSection::ALL {
+                    app.settings_section = section;
+                    frame(&mut app, None);
+                    assert_eq!(app.popup, Some(Popup::Settings));
+                }
+            }
+        }
+
+        app.settings_section = SettingsSection::General;
+        app.settings.ui_font_size = 13.0;
+        app.settings.language = Language::System;
+        app.settings.project_order = ProjectOrder::Manual;
+        frame(&mut app, None);
+        // Click the right segment in the fifth row of General, where the extra note appears on the next frame.
+        let pos = Point::new(800.0, 349.0);
+        frame(&mut app, Some(Event::MouseMove(pos)));
+        frame(&mut app, Some(Event::MouseDown { pos, button: MouseButton::Left, clicks: 1, mods: Modifiers::NONE }));
+        frame(&mut app, Some(Event::MouseUp { pos, button: MouseButton::Left, mods: Modifiers::NONE }));
+        assert_eq!(app.settings.project_order, ProjectOrder::Recent);
+        frame(&mut app, None);
+        assert_eq!(app.popup, Some(Popup::Settings));
+    }
+
     /// The real request the update check makes, through WinINet and whatever proxy Windows is set to use. It needs
     /// the network, so it runs only when asked: `cargo test -p diffcode -- --ignored`.
     #[test]

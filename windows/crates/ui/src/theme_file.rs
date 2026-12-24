@@ -379,7 +379,11 @@ pub(crate) enum Json {
 impl Json {
     /// A JSON document's value, or None when it is not JSON.
     pub(crate) fn parse(text: &str) -> Option<Json> {
-        Parser::new(text.strip_prefix('\u{feff}').unwrap_or(text)).document().ok()
+        Self::parse_document(text).ok()
+    }
+
+    pub(crate) fn parse_document(text: &str) -> Result<Json, String> {
+        Parser::new(text.strip_prefix('\u{feff}').unwrap_or(text)).document()
     }
 
     /// An object's value for `key`.

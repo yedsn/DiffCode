@@ -82,6 +82,7 @@ pub struct ScriptRun {
     /// Which one it is among the project's.
     script: String,
     project: ProjectId,
+    directory: PathBuf,
 }
 
 /// What a terminal tab runs for a script.
@@ -108,6 +109,7 @@ impl Launch {
 enum Run {
     Command(String),
     File { path: String, first_line: String },
+    Vscode { command: super::vscode_launch::Command, occurrence: usize },
 }
 
 impl Run {
@@ -116,6 +118,7 @@ impl Run {
         match self {
             Run::Command(_) => format!("script {name}"),
             Run::File { path, .. } => format!("file {path}"),
+            Run::Vscode { occurrence, .. } => format!("vscode {occurrence} {name}"),
         }
     }
 }
@@ -125,6 +128,10 @@ impl Run {
 fn launch(run: &Run, dir: &Path, usual: &Shell, banner: &str) -> Result<Launch, String> {
     let job = match run {
         Run::Command(command) => Job::Command(command.clone()),
+        Run::Vscode { command, .. } => {
+            super::vscode_launch::check_directory(&command.directory)?;
+            Job::Command(command.line.clone())
+        }
         Run::File { path, first_line } if Place::of(dir) == Place::Unix => match script::file_line(path, first_line) {
             Some(line) => Job::File(line),
             None => return Err(l("This file is no script", "这个文件不是脚本")),
@@ -333,6 +340,10 @@ impl App {
         self.run(script.name.clone(), script.command.clone(), Run::Command(script.command.clone()), id);
     }
 
+    pub(super) fn run_vscode_script(&mut self, name: String, command: super::vscode_launch::Command, occurrence: usize, id: ProjectId) {
+        self.run(name, command.line.clone(), Run::Vscode { command, occurrence }, id);
+    }
+
     /// ▶ beside the first line of a script: the file runs the same way, from the project's folder.
     pub fn run_file(&mut self, path: String, first_line: String, id: ProjectId) {
         let name = path.rsplit('/').next().unwrap_or(&path).to_string();
@@ -350,7 +361,11 @@ impl App {
     /// Over SSH the file may still be on its way there.
     fn run_once_saved(&mut self, name: String, shown: String, run: Run, id: ProjectId, deadline: Instant) {
         let waits = !self.viewer.remote_writes_on_their_way().is_empty() && Instant::now() < deadline;
-        let Some(dir) = self.project(id).map(|p| p.url.clone()) else { return };
+        let Some(project) = self.project(id) else { return };
+        let dir = match &run {
+            Run::Vscode { command, .. } => command.directory.clone(),
+            _ => project.url.clone(),
+        };
         let banner = format!("$ {shown}");
         let script = run.script(&name);
         self.jobs.spawn(
@@ -360,12 +375,12 @@ impl App {
                     return Err((name, shown, run));
                 }
                 // Asking for the login shell's PATH takes a moment, the first time.
-                Ok((launch(&run, &dir, &Shell::default_shell(), &banner), name))
+                Ok((launch(&run, &dir, &Shell::default_shell(), &banner), name, dir))
             },
             move |app: &mut App, result| match result {
                 Err((name, shown, run)) => app.run_once_saved(name, shown, run, id, deadline),
-                Ok((Ok(launch), name)) => app.terminals.scripts_to_run.push(ScriptRun { launch, name, script, project: id }),
-                Ok((Err(missing), _)) => app.show_toast(missing),
+                Ok((Ok(launch), name, directory)) => app.terminals.scripts_to_run.push(ScriptRun { launch, name, script, project: id, directory }),
+                Ok((Err(missing), _, _)) => app.show_toast(missing),
             },
         );
     }
@@ -373,14 +388,16 @@ impl App {
     /// Starts the scripts asked for: each in the tab of its last run once that is over, afresh and with the old output gone
     /// (#153); else in a tab of its own.
     pub fn start_scripts(&mut self, platform: &mut dyn Platform) {
-        for ScriptRun { launch, name, script, project } in std::mem::take(&mut self.terminals.scripts_to_run) {
-            let Some(directory) = self.project(project).map(|p| p.url.clone()) else { continue };
+        for ScriptRun { launch, name, script, project, directory } in std::mem::take(&mut self.terminals.scripts_to_run) {
+            if self.project(project).is_none() {
+                continue;
+            }
             if self.selected != Some(project) {
                 self.select(project);
             }
             let terminal = match self.terminal_free_for(&script, project, platform) {
                 Some(last) => self.replace_terminal(last, directory),
-                None => self.open_terminal(project, None),
+                None => self.open_terminal(project, Some(directory)),
             };
             if let Some(session) = terminal.and_then(|id| self.terminals.session_mut(id)) {
                 session.process_name = launch.shell.name();
@@ -797,7 +814,9 @@ mod tests {
     fn start(app: &mut App, name: &str, project: ProjectId, program: Option<&str>) -> SessionId {
         let launch = Launch::new("/bin/sh", vec!["-c".into(), "x".into()], ShellKind::Posix);
         let script = Run::Command("x".into()).script(name);
-        app.terminals.scripts_to_run.push(ScriptRun { launch, name: name.into(), script, project });
+        if let Some(directory) = app.project(project).map(|p| p.url.clone()) {
+            app.terminals.scripts_to_run.push(ScriptRun { launch, name: name.into(), script, project, directory });
+        }
         app.start_scripts(&mut Desk { running: program.map(str::to_string), ..Default::default() });
         let session = app.terminals.sessions.last_mut().unwrap();
         session.pid = Some(1);
@@ -826,6 +845,44 @@ mod tests {
         assert_eq!((session.project, &session.directory), (Some(3), &dir.path().join("blog")));
         start(&mut app, "Dev", 77, None);
         assert_eq!(app.terminals.sessions.len(), 1, "a project that has gone");
+    }
+
+    #[test]
+    fn vscode_runs_use_their_working_directory_and_keep_distinct_terminal_tabs() {
+        let dir = tempfile::tempdir().unwrap();
+        let first_directory = dir.path().join("shop").join("开发 tools");
+        let second_directory = dir.path().join("shop").join("other");
+        std::fs::create_dir_all(&first_directory).unwrap();
+        std::fs::create_dir_all(&second_directory).unwrap();
+        let mut app = app(dir.path());
+        let saved = start(&mut app, "Dev", 1, None);
+        end(&mut app, saved);
+        let run = |app: &mut App, occurrence, cwd: &Path| {
+            app.run_vscode_script("Dev".into(), super::super::vscode_launch::Command { line: "echo launch".into(), directory: cwd.into() }, occurrence, 1);
+            let deadline = Instant::now() + Duration::from_secs(20);
+            loop {
+                crate::app::Jobs::run(app, |app| &mut app.jobs);
+                if !app.terminals.scripts_to_run.is_empty() {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "launch request did not arrive");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            app.start_scripts(&mut Desk::default());
+            let session = app.terminals.sessions.last().unwrap();
+            assert_eq!((session.project, session.directory.as_path(), session.display_title()), (Some(1), cwd, "Dev"));
+            session.id
+        };
+        let first = run(&mut app, 1, &first_directory);
+        let second = run(&mut app, 1, &first_directory);
+        assert_ne!(tab(&app, first), tab(&app, second), "the first command is still running");
+        end(&mut app, second);
+        let second_tab = tab(&app, second);
+        let distinct = run(&mut app, 2, &first_directory);
+        assert_ne!(tab(&app, distinct), second_tab, "a duplicate name has its own configuration");
+        let again = run(&mut app, 1, &second_directory);
+        assert_eq!(tab(&app, again), second_tab, "an idle tab is reused in the updated directory");
+        assert!(app.terminals.session(saved).is_some(), "the saved script keeps its own tab");
     }
 
     /// Run again, a script takes the tab of its last run once that is over and nothing else runs there, and only then (#153).
@@ -902,7 +959,7 @@ mod tests {
             let mut app = app(dir.path());
             let run = Run::Command(command.into());
             let (launch, script) = (launch(&run, dir.path(), usual, "$ x").unwrap(), run.script("Dev"));
-            app.terminals.scripts_to_run.push(ScriptRun { launch, name: "Dev".into(), script, project: 1 });
+            app.terminals.scripts_to_run.push(ScriptRun { launch, name: "Dev".into(), script, project: 1, directory: dir.path().to_path_buf() });
             app.start_scripts(&mut Desk::default());
             let id = app.terminals.sessions[0].id;
             app.terminals.session_mut(id).unwrap().start(80, 24, (8.0, 16.0));

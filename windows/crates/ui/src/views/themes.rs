@@ -15,7 +15,9 @@ use crate::widgets::hscrollbar;
 const APPEARANCE_HEIGHT: f32 = 44.0;
 const GROUP_HEIGHT: f32 = 157.0;
 const ACTIONS_HEIGHT: f32 = 105.0;
-pub const HEIGHT: f32 = APPEARANCE_HEIGHT + GROUP_HEIGHT * 2.0 + ACTIONS_HEIGHT;
+pub(super) fn height(theme: &crate::theme::Theme) -> f32 {
+    theme.s(APPEARANCE_HEIGHT) + theme.s(GROUP_HEIGHT * 2.0) + theme.s(ACTIONS_HEIGHT)
+}
 
 pub fn page(app: &mut App, vs: &mut ViewState, ui: &mut Ui, body: Rect) -> f32 {
     let t = ui.theme;

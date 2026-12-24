@@ -22,6 +22,7 @@ mod terminal_panel;
 mod text_comparison;
 mod themes;
 mod viewer_panel;
+mod vscode_launch;
 
 pub use components::ViewState;
 

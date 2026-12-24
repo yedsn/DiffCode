@@ -1177,6 +1177,7 @@ fn settings(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn P
     let t = ui.theme;
     let restart = app.language_needs_restart();
     let updates = app.updates_supported();
+    let project_order = app.settings.project_order;
     if app.font_choices.is_none() {
         app.font_choices = Some(platform.monospace_families());
     }
@@ -1299,11 +1300,12 @@ fn settings(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn P
                 // As dragged, or the one changed last first, which is read again on coming back to DiffCode (#142).
                 let r = row(ui, &mut y, &l("Order projects by", "项目排序"));
                 let titles: Vec<String> = ProjectOrder::ALL.iter().map(|o| o.title()).collect();
-                let current = ProjectOrder::ALL.iter().position(|o| *o == app.settings.project_order).unwrap_or(0);
+                let current = ProjectOrder::ALL.iter().position(|o| *o == project_order).unwrap_or(0);
                 if let Some(i) = segmented(ui, Id::new("set-project-order"), Rect::new(r.right() - control_w, r.y, control_w, r.h), &titles, current) {
                     app.set_project_order(ProjectOrder::ALL[i]);
+                    ui.request_repaint();
                 }
-                if app.settings.project_order == ProjectOrder::Recent {
+                if project_order == ProjectOrder::Recent {
                     let line = Rect::new(body.x, y - t.s(12.0), body.w, t.s(24.0));
                     let note = l(
                         "Counts edits not committed yet · sorted again when you come back to DiffCode",
@@ -1754,21 +1756,22 @@ pub fn author_avatars_note(choice: AuthorAvatars) -> String {
 
 fn settings_height(app: &App, ui: &Ui, section: SettingsSection, restart: bool, updates: bool) -> f32 {
     let t = ui.theme;
-    let (rows, notes, extra) = match section {
-        // Restart Now under the language, the note under how deep added folders are searched (D#101), and the
-        // version with Check Now under the updates.
-        SettingsSection::General => (6 + usize::from(updates), 1, if restart { 32.0 } else { 0.0 } + if updates { 32.0 } else { 0.0 }),
-        SettingsSection::Themes => return t.s(super::themes::HEIGHT + 40.0),
-        SettingsSection::Fonts => (if app.has_terminal() { 7 } else { 4 }, 0, 0.0),
+    let (rows, notes) = match section {
+        // The folder search note is always shown, and recent ordering adds a note of its own.
+        SettingsSection::General => (7 + usize::from(updates), 1 + usize::from(app.settings.project_order == ProjectOrder::Recent)),
+        SettingsSection::Themes => return t.s(20.0) * 2.0 + super::themes::height(t),
+        SettingsSection::Fonts => (if app.has_terminal() { 7 } else { 4 }, 0),
         // The web pictures' line.
-        SettingsSection::Viewer => (6, 1, 0.0),
+        SettingsSection::Viewer => (6, 1),
         // The staging area's, Commit and Push's (#62), the automatic fetch's (#51), the author pictures' (#82), the
         // branch double-click's (#131), the proxy's (#66), the AI's (#35), the message format's (#123) and, with a
         // terminal, its shell's (#92) and the notifications' (#134); the file tree double-click's row (#104) has none.
-        SettingsSection::Git => (10 + if app.has_terminal() { 2 } else { 0 }, 8 + if app.has_terminal() { 2 } else { 0 }, 0.0),
+        SettingsSection::Git => (10 + if app.has_terminal() { 2 } else { 0 }, 8 + if app.has_terminal() { 2 } else { 0 }),
     };
     let rows = rows as f32;
-    t.s(20.0) * 2.0 + rows * t.s(28.0) + (rows - 1.0) * t.s(16.0) + notes as f32 * t.s(28.0) + t.s(extra)
+    // General can show both a restart prompt and the version check. Drawing rounds each line's height separately.
+    let extra = if section == SettingsSection::General { (u8::from(restart) + u8::from(updates)) as f32 * t.s(32.0) } else { 0.0 };
+    t.s(20.0) * 2.0 + rows * t.s(28.0) + (rows - 1.0) * t.s(16.0) + notes as f32 * t.s(28.0) + extra
 }
 
 /// The default monospace face and the installed ones (`App::font_choices`).

@@ -1,5 +1,4 @@
-//! The terminal panel: the tab that shows, beside a list of every tab of every project (a tab may also belong to no
-//! project, in the home folder). Maximized, the panel fills the window; back, it is where it was.
+//! The terminal panel: tabs for the current project or the standalone Home terminals.
 //!
 //! The screen is drawn cell by cell from alacritty_terminal's grid: plain ASCII in runs, anything wider or from
 //! another face one character at a time at its own column, so the columns stay true whatever the font falls back to.
@@ -27,7 +26,7 @@ use crate::widgets::{icon_button, splitter, vscrollbar};
 
 const MOUSE_MODES: TermMode = TermMode::MOUSE_REPORT_CLICK.union(TermMode::MOUSE_DRAG).union(TermMode::MOUSE_MOTION);
 
-/// Below this width the tab list shows only the projects' marks.
+/// Below this width the tab list shows only marks and status dots.
 const COMPACT_BELOW: f32 = 560.0;
 
 fn header_h(ui: &Ui) -> f32 {
@@ -65,14 +64,15 @@ pub fn terminal_panel(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, r
     let compact = rect.w < t.s(COMPACT_BELOW);
     let shown_tab = app.shown_tab();
     let shown = app.shown_terminal();
-    // The list of tabs only while it says more than the sidebar does (#76).
-    let mut left = body.x;
-    if app.terminal_list_shown() {
-        let list = Rect::new(body.x, body.y, t.s(if compact { 44.0 } else { 184.0 }), body.h);
-        tab_list(app, ui, platform, list, shown_tab, compact);
-        ui.vline(list.right(), body.y, body.h, t.hairline);
-        left = list.right() + 1.0;
-    }
+    let tabs = app.terminal_tabs_in_panel();
+    let mut list = Rect::new(body.x, body.y, t.s(if compact { 44.0 } else { 184.0 }), body.h);
+    ui.fill(list, t.panel);
+    let header = list.take_top(header_h(ui));
+    project_picker(app, ui, header, compact);
+    ui.hline(list.x, list.y, list.w, t.hairline);
+    tab_list(app, ui, platform, list, &tabs, shown_tab, compact);
+    ui.vline(list.right(), body.y, body.h, t.hairline);
+    let left = list.right() + 1.0;
     let right = Rect::new(left, body.y, (body.right() - left).max(0.0), body.h);
     match shown {
         Some(id) => {
@@ -211,7 +211,7 @@ fn panel_header(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, header:
     let Some(s) = app.shown_terminal().and_then(|id| app.terminals.session(id)) else { return };
     let id = s.id;
     let x = left + title_w + t.s(8.0);
-    let process = s.process_name.clone();
+    let process = s.name.as_deref().unwrap_or(&s.process_name).to_owned();
     let pfont = t.font(11.5);
     let close_w = t.s(18.0);
     let room = start - t.s(8.0) - x - close_w - t.s(4.0);
@@ -287,35 +287,84 @@ fn empty(app: &mut App, ui: &mut Ui, rect: Rect, project: ProjectId) {
 
 // MARK: - The tab list
 
+fn project_picker(app: &mut App, ui: &mut Ui, rect: Rect, compact: bool) {
+    let t = ui.theme;
+    let scope = app.terminal_project_in_panel();
+    let project = scope.and_then(|id| app.project(id));
+    let count = app.terminals.sessions.iter().filter(|s| s.project == scope).count();
+    let name = project.map(|p| p.name.clone()).unwrap_or_else(|| l("Home", "主目录"));
+    let label = format!("{name} · {count}");
+    let tip = lf!("Switch terminal project · {label}", "切换终端项目 · {label}");
+    let hit = ui.interact(Id::new("terminal-project-picker"), rect);
+    if hit.hovered {
+        ui.round(rect.inset(2.0), t.s(5.0), t.hover);
+    }
+    let font = t.font_w(11.5, Weight::Semibold);
+    let icon = t.s(if compact { 8.0 } else { 10.0 });
+    let arrow = Rect::new(rect.right() - icon - t.s(if compact { 5.0 } else { 9.0 }), rect.center().y - icon / 2.0, icon, icon);
+    ui.icon(Icon::ChevronDown, arrow, t.text2);
+    let count = count.to_string();
+    let left = rect.x + t.s(if compact { 3.0 } else { 10.0 });
+    let right = arrow.x - t.s(if compact { 2.0 } else { 7.0 });
+    let width = if compact { right - left } else { ui.text_width(&count, font).ceil() + t.s(1.0) };
+    let number = Rect::new(right - width, rect.y, width, rect.h);
+    ui.label_with(number, &count, font, t.text3, Align::Center, Overflow::Ellipsis);
+    if !compact {
+        let title = Rect::new(left, rect.y, (number.x - left - t.s(6.0)).max(0.0), rect.h);
+        ui.label_with(title, &name, font, t.text2, Align::Left, Overflow::Ellipsis);
+    }
+    ui.tooltip(&hit, &tip);
+    if hit.clicked {
+        let mut items: Vec<MenuItem> = app.projects_as_listed().into_iter().filter_map(|id| {
+            let project = app.project(id)?;
+            let count = app.terminals.for_project(id).count();
+            let title = match crate::core::ssh::location(&project.url) {
+                Some(at) => format!("{} · {} · {count}", project.name, at.display()),
+                None => format!("{} · {count}", project.name),
+            };
+            Some(MenuItem::new(title, move |app| {
+                app.select(id);
+                app.restore_terminal_tabs(id);
+                if let Some(session) = app.shown_terminal() {
+                    app.focus_terminal_session(session);
+                }
+            }).checked(scope == Some(id)))
+        }).collect();
+        if let Some(home) = app.terminals.tabs.iter().rfind(|tab| tab.project.is_none()) {
+            let id = home.id;
+            items.push(MenuItem::separator());
+            items.push(MenuItem::new(l("Home", "主目录"), move |app| app.select_terminal(id)).checked(scope.is_none()));
+        }
+        app.open_menu_from(rect, items);
+    }
+}
+
 /// What a tab's row shows, gathered before drawing.
 struct TabRow {
     id: TabId,
-    project: Option<ProjectId>,
+    number: usize,
     name: String,
     detail: String,
     dot: Color,
     /// At work (running something that prints by itself), and not waiting on you: its light breathes.
     breathes: bool,
-    icon: Option<(crate::paint::ImageSource, Size)>,
-    avatar_name: String,
     /// What runs in each pane, when there are several (#121).
     programs: Vec<String>,
 }
 
-/// Every tab, of every project, in the sidebar's order (those of no project last), the one on screen picked.
-fn tab_list(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, rect: Rect, shown: Option<TabId>, compact: bool) {
+#[allow(clippy::too_many_arguments)]
+fn tab_list(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, rect: Rect, tabs: &[TabId], shown: Option<TabId>, compact: bool) {
     let t = ui.theme;
-    ui.fill(rect, t.panel);
-    let rows: Vec<TabRow> = app
-        .terminal_tabs()
-        .into_iter()
-        .filter_map(|id| {
+    let scope = app.terminal_project_in_panel();
+    let rows: Vec<TabRow> = tabs.iter().copied().enumerate()
+        .filter_map(|(index, id)| {
             // The row goes by the pane used last; its light sums them all up.
             let s = app.terminals.session(app.terminals.tab(id)?.active)?;
             let panes = app.terminals.panes_of(id);
             let project = s.project.and_then(|p| app.project(p));
             let dot = dot_color(ui, &panes);
-            let name = match project {
+            let detail = match project {
+                Some(_) if crate::core::ssh::is_remote(&s.directory) => crate::core::ssh::display(&s.directory),
                 Some(p) if !same_dir(&s.directory, &p.url) => {
                     let folder = s.directory.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     format!("{} › {folder}", p.name)
@@ -323,25 +372,21 @@ fn tab_list(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, rect: Rect,
                 Some(p) => p.name.clone(),
                 None => l("Home", "主目录"),
             };
-            let subtitle = s.subtitle();
-            let detail = if subtitle.is_empty() { s.process_name.clone() } else { format!("{} · {subtitle}", s.process_name) };
             Some(TabRow {
                 id,
-                project: s.project,
-                name,
+                number: index + 1,
+                name: s.name.as_deref().unwrap_or(&s.process_name).to_owned(),
                 detail,
                 dot,
                 breathes: breathes(&panes),
-                icon: project.and_then(|p| p.icon.clone()),
-                avatar_name: project.map(|p| p.name.clone()).unwrap_or_default(),
                 programs: if panes.len() > 1 { panes.iter().map(|p| p.process_name.clone()).collect() } else { Vec::new() },
             })
         })
         .collect();
     let row_h = t.s(if compact { 40.0 } else { 44.0 });
-    let scroll_id = Id::new("terminal-tabs-scroll");
+    let scroll_id = Id::new("terminal-tabs-scroll").with(scope);
     let content_h = rows.len() as f32 * row_h + t.s(8.0);
-    let mut scroll = app.terminals.tab_scroll;
+    let mut scroll = if app.terminals.tab_scroll.0 == scope { app.terminals.tab_scroll.1 } else { Default::default() };
     if let Some(d) = ui.scroll_target(scroll_id, rect) {
         scroll.offset += d.y;
     }
@@ -359,7 +404,7 @@ fn tab_list(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, rect: Rect,
     ui.pop_clip();
     // After the rows, so it takes the clicks over them.
     vscrollbar(ui, scroll_id.with("bar"), rect, content_h, &mut scroll);
-    app.terminals.tab_scroll = scroll;
+    app.terminals.tab_scroll = (scope, scroll);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -379,14 +424,8 @@ fn tab_row(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, rect: Rect, 
     let mark_s = t.s(20.0);
     let mark_x = if compact { card.center().x - mark_s / 2.0 } else { card.x + t.s(8.0) };
     let mark = Rect::new(mark_x, card.center().y - mark_s / 2.0, mark_s, mark_s);
-    match (&row.icon, row.project) {
-        (Some((image, size)), _) => super::components::project_icon(ui, mark, image, *size),
-        (None, Some(_)) => super::components::avatar(ui, mark, &row.avatar_name),
-        (None, None) => {
-            ui.round(mark, mark_s * 0.28, t.chip);
-            ui.icon(Icon::Folder, mark.inset(t.s(4.0)), t.text2);
-        }
-    }
+    ui.round(mark, mark_s * 0.28, t.chip);
+    ui.label_with(mark, &row.number.to_string(), t.font_w(11.0, Weight::Semibold), t.text2, Align::Center, Overflow::Clip);
     // The tab's state, at the mark's corner: running something (green; a light that breathes slowly while the program
     // is at work), or rang while out of sight.
     let d = t.s(if row.breathes { 8.0 } else { 7.0 });
@@ -410,7 +449,8 @@ fn tab_row(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, rect: Rect, 
         ui.label_with(Rect::new(x, cy + t.s(1.0), w, t.s(14.0)), &row.detail, t.font(10.5), t.text3, Align::Left, Overflow::Ellipsis);
     }
     let programs = row.programs.join(l(", ", "、").as_str());
-    ui.tooltip(&r, &format!("{}\n{}", row.name, if programs.is_empty() { &row.detail } else { &programs }));
+    let detail = if programs.is_empty() { row.detail.clone() } else { format!("{}\n{programs}", row.detail) };
+    ui.tooltip(&r, &format!("{}\n{detail}", row.name));
     // The picked tab always shows its ✕; the others when the pointer is over them.
     if !compact && (hovering || selected) {
         let cr = ui.interact(close_id, close);
@@ -519,8 +559,8 @@ fn pane_header(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, header: 
     let Some(s) = app.terminals.session(id) else { return };
     let breathes = breathes(&[s]);
     let dot = dot_color(ui, &[s]);
-    let name = s.process_name.clone();
-    let subtitle = s.subtitle().to_string();
+    let name = s.name.as_deref().unwrap_or(&s.process_name).to_owned();
+    let subtitle = if s.name.is_some() { s.process_name.clone() } else { s.subtitle().to_owned() };
     let root = s.project.and_then(|p| app.project(p)).map(|p| p.url.clone());
     let folder = match &root {
         Some(root) if !same_dir(&s.directory, root) => s.directory.file_name().map(|n| n.to_string_lossy().into_owned()),

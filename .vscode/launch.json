@@ -1,0 +1,25 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "codex",
+      "type": "node-terminal",
+      "request": "launch",
+      "command": "codex-dsp"
+    },
+    {
+      "name": "dev",
+      "type": "node-terminal",
+      "request": "launch",
+      "command": "cargo run --locked -p diffcode -- --relaunch",
+      "cwd": "${workspaceFolder}/windows"
+    },
+    {
+      "name": "build",
+      "type": "node-terminal",
+      "request": "launch",
+      "command": "cargo build --locked --release -p diffcode",
+      "cwd": "${workspaceFolder}/windows"
+    }
+  ]
+}
