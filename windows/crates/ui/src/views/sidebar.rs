@@ -803,11 +803,22 @@ fn project_row(
         let waiting = app.terminals.needs_attention(id);
         let cy = row.center().y;
         let color = if waiting { Color::hex(if t.dark { 0xFF9F0A } else { 0xFF9500 }) } else { t.text2 };
-        let count = badge(ui, right, cy, &terminals.to_string(), t.chip, color);
-        let s = t.s(14.0);
-        let icon = Rect::new(count.x - t.s(3.0) - s, cy - s / 2.0, s, s);
+        let count = terminals.to_string();
+        let font = t.font_w(11.0, Weight::Semibold);
+        let icon_size = t.s(13.0);
+        let padding = t.s(5.0);
+        let gap = t.s(4.0);
+        let count_w = ui.text_width(&count, font).ceil() + t.s(1.0);
+        let width = padding * 2.0 + icon_size + gap + count_w;
+        let height = t.s(18.0);
+        let chip = Rect::new(right - width, cy - height / 2.0, width, height);
+        let hover = ui.interact(Id::new("project-terminal").with(id), Rect::new(chip.x, row.y, chip.w, row.h));
+        let fill = if hover.hovered { t.chip.lerp(t.text, 0.08) } else { t.chip };
+        ui.round(chip, t.s(5.0), fill);
+        let icon = Rect::new(chip.x + padding, cy - icon_size / 2.0, icon_size, icon_size);
         ui.icon(Icon::WindowConsole, icon, color);
-        let hover = ui.interact(Id::new("project-terminal").with(id), Rect::new(icon.x, row.y, right - icon.x, row.h));
+        let label = Rect::new(icon.right() + gap, chip.y, count_w, chip.h);
+        ui.label_with(label, &count, font, color, Align::Center, Overflow::Clip);
         let mut tip = if terminals == 1 { l("1 open terminal", "1 个打开的终端") } else { lf!("{terminals} open terminals", "{terminals} 个打开的终端") };
         if waiting {
             tip.push_str(&l(" · A terminal wants attention", " · 有终端在等你"));
@@ -820,7 +831,7 @@ fn project_row(
                 app.focus_terminal_session(session);
             }
         }
-        right = icon.x - t.s(4.0);
+        right = chip.x - t.s(4.0);
     }
     // On another computer (#13).
     if let Some(host) = &remote {

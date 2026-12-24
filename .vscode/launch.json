@@ -18,6 +18,13 @@
       "name": "build",
       "type": "node-terminal",
       "request": "launch",
+      "command": "cargo build --locked -p diffcode",
+      "cwd": "${workspaceFolder}/windows"
+    },
+    {
+      "name": "build-release",
+      "type": "node-terminal",
+      "request": "launch",
       "command": "cargo build --locked --release -p diffcode",
       "cwd": "${workspaceFolder}/windows"
     }
