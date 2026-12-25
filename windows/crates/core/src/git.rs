@@ -1101,6 +1101,13 @@ pub fn head_time(dir: &Path) -> Option<f64> {
 
 /// `staging`: also split the changes into staged and unstaged ones, for the staging-area mode (#35).
 pub fn status_with(dir: &Path, git_directory: Option<&Path>, staging: bool) -> Result<RepoStatus> {
+    let mut status = read_status(dir, git_directory, staging)?;
+    read_status_counts(&mut status, dir);
+    Ok(status)
+}
+
+/// Reads the file states before running the diffs that count changed lines.
+pub fn read_status(dir: &Path, git_directory: Option<&Path>, staging: bool) -> Result<RepoStatus> {
     let data = run(dir, ["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"])?;
     let mut status = parse_status(&data);
     if let Some(gd) = git_directory {
@@ -1110,17 +1117,30 @@ pub fn status_with(dir: &Path, git_directory: Option<&Path>, staging: bool) -> R
         remote::note_added_conflicts(&mut status.changes, dir);
     }
     status.is_split = staging;
-    if !status.changes.is_empty() {
-        apply_numstat(&mut status, dir);
-        if staging {
-            let (staged, unstaged) = staging_entries(&status.changes);
-            status.staged = staged;
-            status.unstaged = unstaged;
-            apply_staging_numstat(&mut status, dir);
-            status.split = status.staged.iter().chain(status.unstaged.iter()).cloned().collect();
-        }
+    if staging {
+        (status.staged, status.unstaged) = staging_entries(&status.changes);
+        status.update_split();
     }
     Ok(status)
+}
+
+/// Adds fresh line counts to the same status, without changing which files belong to each list.
+pub fn read_status_counts(status: &mut RepoStatus, dir: &Path) {
+    if status.changes.is_empty() {
+        return;
+    }
+    apply_numstat(status, dir);
+    if status.is_split {
+        (status.staged, status.unstaged) = staging_entries(&status.changes);
+        apply_staging_numstat(status, dir);
+        status.update_split();
+    }
+}
+
+impl RepoStatus {
+    pub fn update_split(&mut self) {
+        self.split = self.staged.iter().chain(&self.unstaged).cloned().collect();
+    }
 }
 
 /// The staging-area mode's lists (#35): a change whose index differs from HEAD is staged, one whose working tree
@@ -1171,18 +1191,22 @@ pub fn staging_entries(changes: &[FileChange]) -> (Vec<FileChange>, Vec<FileChan
 
 fn apply_staging_numstat(status: &mut RepoStatus, dir: &Path) {
     // Without HEAD, `--cached` compares with nothing, as the first commit will.
-    let staged = run(dir, ["diff", "--cached", "--numstat", "-z", "-M"]).map(|d| parse_numstat(&d)).unwrap_or_default();
-    let unstaged = run(dir, ["diff", "--numstat", "-z"]).map(|d| parse_numstat(&d)).unwrap_or_default();
-    for change in status.staged.iter_mut() {
-        if let Some(&(a, d)) = staged.get(&change.path) {
-            change.additions = Some(a);
-            change.deletions = Some(d);
+    if !status.staged.is_empty() {
+        let staged = run(dir, ["diff", "--cached", "--numstat", "-z", "-M"]).map(|d| parse_numstat(&d)).unwrap_or_default();
+        for change in &mut status.staged {
+            if let Some(&(a, d)) = staged.get(&change.path) {
+                change.additions = Some(a);
+                change.deletions = Some(d);
+            }
         }
     }
-    for change in status.unstaged.iter_mut().filter(|c| c.kind != ChangeKind::Untracked) {
-        if let Some(&(a, d)) = unstaged.get(&change.path) {
-            change.additions = Some(a);
-            change.deletions = Some(d);
+    if status.unstaged.iter().any(|c| c.kind != ChangeKind::Untracked) {
+        let unstaged = run(dir, ["diff", "--numstat", "-z"]).map(|d| parse_numstat(&d)).unwrap_or_default();
+        for change in status.unstaged.iter_mut().filter(|c| c.kind != ChangeKind::Untracked) {
+            if let Some(&(a, d)) = unstaged.get(&change.path) {
+                change.additions = Some(a);
+                change.deletions = Some(d);
+            }
         }
     }
 }
@@ -1308,8 +1332,16 @@ fn kind_from_xy(xy: &str) -> ChangeKind {
 }
 
 fn apply_numstat(status: &mut RepoStatus, dir: &Path) {
+    // A second count can reuse the old badges until Git has returned their replacements.
+    for change in &mut status.changes {
+        (change.additions, change.deletions) = (None, None);
+    }
     let base = if status.is_initial { EMPTY_TREE } else { "HEAD" };
-    let stats = run(dir, ["diff", "--numstat", "-z", "-M", base]).map(|d| parse_numstat(&d)).unwrap_or_default();
+    let stats = if status.changes.iter().all(|c| c.kind == ChangeKind::Untracked) {
+        HashMap::new()
+    } else {
+        run(dir, ["diff", "--numstat", "-z", "-M", base]).map(|d| parse_numstat(&d)).unwrap_or_default()
+    };
     // On another computer (#13) one command looks at every changed file: the untracked ones' lines, and each one's
     // stamp, which tells the diff on screen that its file changed.
     let remote = ssh::is_remote(dir);

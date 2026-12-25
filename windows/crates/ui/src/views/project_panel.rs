@@ -9,7 +9,7 @@ use super::components::{self, ListView, ViewState};
 use super::file_tree;
 use crate::app::branch_actions::side_items;
 use crate::app::change_tree::{self, ChangeRow, RowKind};
-use crate::app::edits::{can_delete, can_rollback};
+use crate::app::edits::{can_delete, can_discard_unstaged, can_rollback};
 use crate::app::listing::{FilesByPlace, Listing, ListingKey, ListingPart};
 use crate::app::patch_actions::PatchSource;
 use crate::app::project::{CompareCounts, Comparison, ProjectId, ProjectTab};
@@ -73,7 +73,7 @@ fn tabs(app: &mut App, ui: &mut Ui, id: ProjectId, rect: Rect) {
     let mut right = rect.right() - t.s(8.0) - caption;
     let hosts = app.hosts_switches(Region::List);
     let switches_w = if hosts { super::layout_switches::width(app, ui, true) + t.s(8.0) } else { 0.0 };
-    let changes_tools_w = if local_changes { t.s(60.0) } else { 0.0 };
+    let changes_tools_w = if local_changes { t.s(30.0) } else { 0.0 };
     let tabs_stop = right - switches_w - changes_tools_w;
     ui.push_clip(Rect::new(rect.x, rect.y, (tabs_stop - rect.x).max(0.0), rect.h));
     let (changes_keys, log_keys) = (app.shortcut_label("view.changes"), app.shortcut_label("view.log"));
@@ -108,11 +108,6 @@ fn tabs(app: &mut App, ui: &mut Ui, id: ProjectId, rect: Rect) {
     };
     if local_changes {
         staging_toggle(app, ui, next(&mut right));
-        let r = next(&mut right);
-        let tip = l("Discard All Changes…", "放弃所有更改…");
-        if icon_button(ui, Id::new("discard-all-changes"), r, Icon::Delete, &tip, app.can_discard_all(id), false).clicked {
-            app.discard_all(id);
-        }
     }
     let room = right - x;
     let all = room >= size.w * 4.0 + t.s(16.0);
@@ -227,12 +222,14 @@ pub(super) struct RowClicks {
     pub chevron: Option<usize>,
     pub tick: Option<usize>,
     pub stage: Option<(usize, bool)>,
+    pub discard: Option<usize>,
 }
 
 pub(super) struct ChangeControls {
     pub inclusion: Inclusion,
     pub staging: bool,
     pub buttons: bool,
+    pub discard: bool,
     pub filtered: bool,
 }
 
@@ -241,19 +238,38 @@ pub(super) fn draw_working_change_row(
     ui: &mut Ui, list: Id, row: &ChangeRow, index: usize, rect: Rect, flat: bool, selected: bool,
     controls: Option<ChangeControls>, clicks: &mut RowClicks,
 ) {
-    let buttons = controls.as_ref().filter(|c| c.staging && c.buttons && !matches!(row.kind, RowKind::Repository { .. }));
-    let Some(controls) = buttons else {
-        draw_change_row(ui, list, row, index, rect, flat, controls.map(|c| (c.inclusion, c.staging)), clicks);
+    let Some(controls) = controls else {
+        draw_change_row(ui, list, row, index, rect, flat, None, clicks);
         return;
     };
-
+    let repository = matches!(row.kind, RowKind::Repository { .. });
+    let group = matches!(row.kind, RowKind::Group { .. });
+    let stage_button = controls.staging && controls.buttons && !repository;
+    let tick = (!stage_button).then_some((controls.inclusion, controls.staging));
     let t = ui.theme;
     let size = t.s(20.0);
+    let gap = t.s(2.0);
+    let reserved = (usize::from(stage_button) + usize::from(controls.discard)) as f32 * (size + gap);
+    let content = Rect::new(rect.x, rect.y, (rect.w - reserved).max(0.0), rect.h);
+    draw_change_row(ui, list, row, index, content, flat, tick, clicks);
+    if !(group || repository || selected || rect.contains(ui.mouse())) {
+        return;
+    }
     let button = Rect::new(rect.right() - t.s(12.0) - size, rect.center().y - size / 2.0, size, size);
-    let content = Rect::new(rect.x, rect.y, (rect.w - size - t.s(2.0)).max(0.0), rect.h);
-    draw_change_row(ui, list, row, index, content, flat, None, clicks);
-    let group = matches!(row.kind, RowKind::Group { .. });
-    if row.file().is_some_and(|f| f.kind == ChangeKind::Conflicted) || !(group || selected || rect.contains(ui.mouse())) {
+    if controls.discard {
+        let x = button.x - if stage_button { size + gap } else { 0.0 };
+        let discard = Rect::new(x, button.y, size, size);
+        let tip = match (&row.kind, controls.filtered) {
+            (RowKind::File(_), _) => l("Discard Changes…", "放弃此文件的更改…"),
+            (_, true) => l("Discard Matching Changes…", "放弃筛选匹配的更改…"),
+            (RowKind::Directory { .. }, false) => l("Discard Changes in This Folder…", "放弃此目录的更改…"),
+            _ => l("Discard All Changes…", "放弃所有更改…"),
+        };
+        if icon_button(ui, list.with(("discard", &row.id)), discard, Icon::ArrowUndo, &tip, true, false).clicked {
+            clicks.discard = Some(index);
+        }
+    }
+    if !stage_button || row.file().is_some_and(|f| f.kind == ChangeKind::Conflicted) {
         return;
     }
     let stage = controls.inclusion != Inclusion::On;
@@ -676,12 +692,23 @@ fn changes_list(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut d
     let staging_buttons = app.settings.staging_buttons;
     let staging_loading = app.settings.use_staging_area && !staging;
     let filtered = !p.filter.text.trim().is_empty();
+    let can_edit = !app.is_applying_edit;
     let mut clicks = RowClicks::default();
     let row_h = t.s(24.0);
     let view = ListView::new(list_id, area, row_h, &listing.ids, selected.as_deref()).multi(&multi).draggable().steady();
     let result = components::list(ui, vs.list(list_id.with(("changes", id))), view, |ui, i, r, selected, _| {
-        let controls = (!staging_loading).then(|| ChangeControls { inclusion: tick(&rows[i]), staging, buttons: staging_buttons, filtered });
-        draw_working_change_row(ui, list_id, &rows[i], i, r, flat, selected, controls, &mut clicks);
+        let row = &rows[i];
+        let controls = (!staging_loading).then(|| ChangeControls {
+            inclusion: tick(row),
+            staging,
+            buttons: staging_buttons,
+            discard: can_edit && row.file().map_or_else(
+                || listing.files[0].any(Some(&row.id), p.changes(), can_discard_unstaged),
+                can_discard_unstaged,
+            ),
+            filtered,
+        });
+        draw_working_change_row(ui, list_id, row, i, r, flat, selected, controls, &mut clicks);
     });
     hover_tip(ui, vs, area, row_h, rows, list_id.with(("changes", id)), !staging);
 
@@ -711,6 +738,10 @@ fn changes_list(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut d
     if let Some((i, stage)) = clicks.stage {
         let files = change_tree::files_for(&HashSet::from([rows[i].id.clone()]), app.visible_changes(id));
         app.set_staged(vec![(id, files)], stage);
+    }
+    if let Some(i) = clicks.discard {
+        let files = change_tree::files_for(&HashSet::from([rows[i].id.clone()]), app.visible_changes(id));
+        app.discard_changes(id, files);
     }
     if selection_changed {
         app.change_selection_changed(id);

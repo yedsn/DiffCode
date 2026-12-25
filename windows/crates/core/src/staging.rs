@@ -61,13 +61,14 @@ pub fn set_index_entries(entries: &BTreeMap<String, Option<String>>, root: &Path
 
 /// Every path a change touches in the index: a rename's old name too.
 fn index_paths<'a>(changes: impl IntoIterator<Item = &'a FileChange>) -> Vec<String> {
-    let mut paths: Vec<String> = Vec::new();
+    let mut paths = Vec::new();
+    let mut seen = HashSet::new();
+    let mut add = |p: &'a String| {
+        if seen.insert(p.as_str()) {
+            paths.push(p.clone());
+        }
+    };
     for change in changes {
-        let mut add = |p: &String| {
-            if !paths.contains(p) {
-                paths.push(p.clone());
-            }
-        };
         add(&change.path);
         if change.kind == ChangeKind::Renamed {
             if let Some(old) = &change.old_path {
@@ -76,10 +77,6 @@ fn index_paths<'a>(changes: impl IntoIterator<Item = &'a FileChange>) -> Vec<Str
         }
     }
     paths
-}
-
-fn is_unborn(root: &Path) -> bool {
-    git::run(root, ["rev-parse", "--verify", "--quiet", "HEAD"]).is_err()
 }
 
 /// Stages `changes` whole, as they are in the working tree: a deleted file's removal, a new file's addition.
@@ -95,11 +92,8 @@ pub fn stage(changes: &[FileChange], root: &Path) -> Result<IndexSnapshot> {
 pub fn unstage(changes: &[FileChange], root: &Path) -> Result<IndexSnapshot> {
     let paths = index_paths(changes);
     let before = index_entries(&paths, root)?;
-    if is_unborn(root) {
-        git_paths(&["rm", "--cached", "-q", "--ignore-unmatch"], &paths, root, &[])?;
-    } else {
-        git_paths(&["reset", "-q", "HEAD"], &paths, root, &[])?;
-    }
+    // With no explicit revision, a path reset uses HEAD or the empty tree on an unborn branch.
+    git_paths(&["reset", "-q", "--no-refresh"], &paths, root, &[])?;
     Ok(IndexSnapshot { before, after: index_entries(&paths, root)? })
 }
 

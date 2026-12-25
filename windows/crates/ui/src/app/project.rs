@@ -384,6 +384,9 @@ pub struct Project {
     poll_due: bool,
     refresh_running: bool,
     refresh_queued: bool,
+    refresh_generation: u64,
+    status_counts_running: bool,
+    status_counts_pending: bool,
     refresh_at: Option<Instant>,
     last_refresh: Option<Instant>,
     log_generation: u64,
@@ -530,6 +533,9 @@ impl Project {
             poll_due: false,
             refresh_running: false,
             refresh_queued: false,
+            refresh_generation: 0,
+            status_counts_running: false,
+            status_counts_pending: false,
             refresh_at: None,
             last_refresh: None,
             log_generation: 0,
@@ -602,22 +608,24 @@ impl Project {
     /// watched or folded away, and for one that is about to be read anyway.
     pub fn polled(&self, on_screen: bool) -> Option<Polled<'_>> {
         let is_idle = self.has_loaded && self.refresh_at.is_none();
-        (self.polls && !self.is_dormant && (self.refresh_running || is_idle)).then(|| Polled {
+        let is_busy = self.refresh_running || self.status_counts_running;
+        (self.polls && !self.is_dormant && (is_busy || is_idle)).then(|| Polled {
             computer: self.computer.as_ref(),
             on_screen,
-            is_busy: self.refresh_running,
+            is_busy,
             last: self.last_refresh.filter(|_| !self.poll_due),
         })
     }
 
     /// Looks at a repository that cannot be watched, now that its turn has come.
     pub fn poll(&mut self) {
-        self.run_refresh(true);
+        self.run_refresh(true, false);
     }
 
     /// Whether a refresh is on its way or due, so that `last_change` may be about to move.
     pub fn is_being_read(&self) -> bool {
-        !self.is_dormant && (self.refresh_running || self.refresh_at.is_some() || self.needs_refresh_when_visible || (self.polls && self.poll_due))
+        !self.is_dormant && (self.refresh_running || self.status_counts_running || self.refresh_at.is_some()
+            || self.needs_refresh_when_visible || (self.polls && self.poll_due))
     }
 
     /// The window came back to the front: a repository that is not watched is looked at straight away, for what changed
@@ -835,18 +843,27 @@ impl Project {
     }
 
     pub fn refresh(&mut self) {
-        self.run_refresh(false);
+        self.run_refresh(false, false);
+    }
+
+    /// An index edit supersedes any status read that began before it finished.
+    pub fn refresh_after_staging(&mut self) {
+        self.run_refresh(false, true);
     }
 
     /// `quietly`: a look taken every few seconds shows no spinner, which would otherwise blink all the time.
-    fn run_refresh(&mut self, quietly: bool) {
+    fn run_refresh(&mut self, quietly: bool, after_staging: bool) {
         if self.is_dormant {
             return;
         }
-        if self.refresh_running {
+        if self.refresh_running && !after_staging {
             self.refresh_queued = true;
             return;
         }
+        // File events also arrive during a count. Keep those refreshes responsive and coalesce their next count.
+        let read_counts_later = after_staging || self.status_counts_running;
+        self.refresh_generation += 1;
+        let generation = self.refresh_generation;
         self.refresh_running = true;
         self.poll_due = false;
         self.is_refreshing = !quietly;
@@ -859,19 +876,30 @@ impl Project {
             move || {
                 let _turn = StatusTurn::take();
                 let directory = known.or_else(|| remote::git_directory(&url));
-                let status = git::status_with(&url, directory.as_deref(), staging);
-                let prepared = directory.as_deref().and_then(remote::prepared_message);
-                let change = status.as_ref().ok().filter(|_| tracks).map(|status| find_last_change(&url, status, head_time));
+                let status = if read_counts_later {
+                    git::read_status(&url, directory.as_deref(), staging)
+                } else {
+                    git::status_with(&url, directory.as_deref(), staging)
+                };
+                let prepared = status.as_ref().ok().filter(|s| s.operation == Some(RepoOperation::Merge))
+                    .and_then(|_| directory.as_deref()).and_then(remote::prepared_message);
+                let change = status.as_ref().ok().filter(|_| tracks && !read_counts_later).map(|status| find_last_change(&url, status, head_time));
                 (directory, status, prepared, change)
             },
-            |p: &mut Project, (directory, status, prepared, change): (Option<PathBuf>, git::Result<RepoStatus>, Option<String>, Option<LastChange>)| {
+            move |p: &mut Project, (directory, status, prepared, change): (Option<PathBuf>, git::Result<RepoStatus>, Option<String>, Option<LastChange>)| {
+                if p.refresh_generation != generation {
+                    return;
+                }
                 p.git_directory = directory;
                 if let Some((head_time, last_change)) = change {
                     p.head_time = head_time;
                     p.last_change = last_change;
                 }
                 match status {
-                    Ok(fresh) => {
+                    Ok(mut fresh) => {
+                        if read_counts_later {
+                            p.reuse_line_counts(&mut fresh);
+                        }
                         // A merge that stopped for conflicts has its commit message ready; it goes in the box, as in the IDE.
                         let merging = fresh.operation == Some(RepoOperation::Merge);
                         if merging && p.status.operation != Some(RepoOperation::Merge) && p.commit_message.text.trim().is_empty() {
@@ -914,6 +942,8 @@ impl Project {
                 p.is_refreshing = false;
                 p.last_refresh = Some(Instant::now());
                 p.refresh_running = false;
+                p.status_counts_pending = read_counts_later && p.error_message.is_none();
+                p.count_status_lines();
                 if p.log_stale && p.tab == ProjectTab::Log {
                     p.log_stale = false;
                     p.load_log(true, 0, None);
@@ -928,6 +958,62 @@ impl Project {
                     p.refresh_queued = false;
                     p.schedule_refresh();
                 }
+            },
+        );
+    }
+
+    fn reuse_line_counts(&self, fresh: &mut RepoStatus) {
+        if fresh.head_oid != self.status.head_oid {
+            return;
+        }
+        fn reuse(fresh: &mut [FileChange], previous: &[FileChange]) {
+            let previous: HashMap<_, _> = previous.iter().map(|c| ((c.path.as_str(), c.kind), c)).collect();
+            for change in fresh {
+                if let Some(old) = previous.get(&(change.path.as_str(), change.kind)).filter(|old| {
+                    old.index_hash == change.index_hash && old.worktree_state == change.worktree_state && old.old_path == change.old_path
+                }) {
+                    (change.additions, change.deletions) = (old.additions, old.deletions);
+                }
+            }
+        }
+        reuse(&mut fresh.changes, &self.status.changes);
+        if fresh.is_split {
+            reuse(&mut fresh.staged, &self.status.staged);
+            reuse(&mut fresh.unstaged, &self.status.unstaged);
+            fresh.update_split();
+        }
+    }
+
+    /// Only one line count per repository runs at once. A later refresh replaces pending counts.
+    fn count_status_lines(&mut self) {
+        if self.status_counts_running || !self.status_counts_pending || self.refresh_running {
+            return;
+        }
+        self.status_counts_pending = false;
+        self.status_counts_running = true;
+        let generation = self.refresh_generation;
+        let root = self.url.clone();
+        let mut status = (*self.status).clone();
+        let (tracks, head_time) = (self.tracks_last_change, self.head_time.clone());
+        self.jobs.spawn(
+            move || {
+                let _turn = StatusTurn::take();
+                git::read_status_counts(&mut status, &root);
+                let change = tracks.then(|| find_last_change(&root, &status, head_time));
+                (status, change)
+            },
+            move |p: &mut Project, (status, change)| {
+                p.status_counts_running = false;
+                if generation == p.refresh_generation {
+                    if let Some((head_time, last_change)) = change {
+                        p.head_time = head_time;
+                        p.last_change = last_change;
+                    }
+                    if status != *p.status {
+                        p.status = status.into();
+                    }
+                }
+                p.count_status_lines();
             },
         );
     }
@@ -1632,6 +1718,45 @@ pub fn short_ref_name(r: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn staging_refresh_publishes_the_status_before_line_counts() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        git::run(root, ["init", "-q"]).unwrap();
+        std::fs::write(root.join("new.txt"), "first\nsecond\n").unwrap();
+        git::run(root, ["add", "new.txt"]).unwrap();
+        let mut p = Project::new(1, root.to_path_buf());
+        p.uses_staging_area = true;
+        let wait = |p: &mut Project, done: &dyn Fn(&Project) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(15);
+            while !done(p) {
+                assert!(Instant::now() < deadline);
+                p.tick(true);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+
+        p.refresh_after_staging();
+        wait(&mut p, &|p| p.has_loaded && !p.is_refreshing);
+        assert_eq!(p.changes().len(), 1);
+        assert!(p.changes()[0].is_staged());
+        assert_eq!(p.changes()[0].additions, None);
+        assert!(p.status_counts_running);
+        wait(&mut p, &|p| !p.status_counts_running);
+        assert_eq!(p.changes()[0].additions, Some(2));
+
+        // Even with an earlier refresh in flight, the index and line counts come from the newest operation.
+        p.refresh_after_staging();
+        let change = p.changes()[0].clone();
+        let snapshot = crate::core::staging::unstage(&[change], root).unwrap();
+        p.refresh_after_staging();
+        wait(&mut p, &|p| !p.jobs.busy());
+        assert_eq!(p.changes()[0].kind, ChangeKind::Untracked);
+        assert_eq!(p.changes()[0].additions, Some(2));
+        assert_eq!(crate::core::staging::restore_index(&snapshot, root).1, 0);
+        assert_eq!(git::run_string(root, ["show", ":new.txt"]).unwrap(), "first\nsecond\n");
+    }
 
     /// Many repositories refreshed together read their status a few at a time (#113), and all of them get there.
     #[test]

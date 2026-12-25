@@ -2243,8 +2243,9 @@ mod tests {
     }
 
     #[test]
-    fn discard_all_changes_preserves_staging_and_undoes_in_one_step() {
+    fn discard_buttons_act_on_the_clicked_file_folder_or_group() {
         use super::*;
+        use diffcode_ui::app::change_tree;
         use diffcode_ui::app::{settings::Settings, App};
         use diffcode_ui::layout::Region;
         use std::time::Duration;
@@ -2260,18 +2261,19 @@ mod tests {
         let read = |name: &str| std::fs::read_to_string(root.join(name)).unwrap();
         git(&["init", "-q"]);
         git(&["config", "core.autocrlf", "false"]);
-        write("mixed.txt", "committed\n");
-        write("deleted.txt", "restore this\n");
+        std::fs::create_dir(root.join("src")).unwrap();
+        write("src/mixed.txt", "committed\n");
+        write("src/deleted.txt", "restore this\n");
         write("recreated.txt", "committed before removal\n");
         write(".gitignore", "*.log\n");
         git(&["add", "-A"]);
         git(&["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "start"]);
-        write("mixed.txt", "staged\n");
+        write("src/mixed.txt", "staged\n");
         write("staged.txt", "staged new file\n");
-        git(&["add", "mixed.txt", "staged.txt"]);
+        git(&["add", "src/mixed.txt", "staged.txt"]);
         git(&["rm", "-q", "recreated.txt"]);
-        write("mixed.txt", "working tree\n");
-        std::fs::remove_file(root.join("deleted.txt")).unwrap();
+        write("src/mixed.txt", "working tree\n");
+        std::fs::remove_file(root.join("src/deleted.txt")).unwrap();
         write("recreated.txt", "untracked version\n");
         write("intent.txt", "intent to add\n");
         git(&["add", "-N", "intent.txt"]);
@@ -2287,6 +2289,7 @@ mod tests {
         app.settings.projects.push(root.join("nested"));
         app.settings.check_updates = false;
         app.settings.ui_font_size = 13.0;
+        app.settings.staging_buttons = true;
         let hwnd = HWND::default();
         let backend = Rc::new(DxBackend::new().expect("DirectWrite"));
         let mut painter = DxPainter::new(backend.clone(), hwnd);
@@ -2320,48 +2323,76 @@ mod tests {
             }
         };
         wait(&mut app, &mut frame, &|app| app.current_project().is_some_and(|p| p.has_loaded && !p.is_refreshing));
-        let id = app.selected.unwrap();
         assert_eq!(app.current_project().unwrap().url, root);
-        app.project_mut(id).unwrap().filter.set_text("does not match any files");
-        frame(&mut app, None);
         let list = app.layout_shape().rect(Region::List).unwrap();
-        let open_dialog = |app: &mut App, frame: &mut dyn FnMut(&mut App, Option<Event>)| {
-            let pos = Point::new(list.right() - 51.0, 19.0);
+        let click = |app: &mut App, frame: &mut dyn FnMut(&mut App, Option<Event>), pos| {
             frame(app, Some(Event::MouseMove(pos)));
             frame(app, Some(Event::MouseDown { pos, button: MouseButton::Left, clicks: 1, mods: Modifiers::NONE }));
             frame(app, Some(Event::MouseUp { pos, button: MouseButton::Left, mods: Modifiers::NONE }));
-            assert_eq!(app.dialog.as_ref().expect("discard confirmation").items.len(), 5);
         };
-        open_dialog(&mut app, &mut frame);
+        click(&mut app, &mut frame, Point::new(list.right() - 21.0, 19.0));
+        wait(&mut app, &mut frame, &|app| app.current_project().is_some_and(|p| p.staging() && !p.is_refreshing));
+        let open_dialog = |app: &mut App, frame: &mut dyn FnMut(&mut App, Option<Event>), row: &str, count| {
+            let p = app.current_project().unwrap();
+            let rows = change_tree::rows(p.changes(), app.settings.flat_list, &p.collapsed, &p.filter.text, true);
+            let i = rows.iter().position(|r| r.id == row).unwrap();
+            let filter = if p.changes().len() > 8 || !p.filter.text.is_empty() { 36.0 } else { 0.0 };
+            click(app, frame, Point::new(list.right() - 44.0, 55.0 + filter + i as f32 * 24.0));
+            assert_eq!(app.dialog.as_ref().expect("discard confirmation").items.len(), count);
+        };
+        let settled = |app: &App| !app.is_applying_edit && app.current_project().is_some_and(|p| !p.is_refreshing);
+        open_dialog(&mut app, &mut frame, "f:src/mixed.txt", 1);
         app.answer_dialog(false);
         assert_eq!(git(&["status", "--porcelain=v2"]), before);
-        let pos = Point::new(list.right() - 21.0, 19.0);
-        frame(&mut app, Some(Event::MouseMove(pos)));
-        frame(&mut app, Some(Event::MouseDown { pos, button: MouseButton::Left, clicks: 1, mods: Modifiers::NONE }));
-        frame(&mut app, Some(Event::MouseUp { pos, button: MouseButton::Left, mods: Modifiers::NONE }));
-        wait(&mut app, &mut frame, &|app| app.current_project().is_some_and(|p| p.staging() && !p.is_refreshing));
-        open_dialog(&mut app, &mut frame);
+        open_dialog(&mut app, &mut frame, "f:src/mixed.txt", 1);
+        app.answer_dialog(true);
+        wait(&mut app, &mut frame, &settled);
+        assert_eq!(read("src/mixed.txt"), "staged\n");
+        assert!(!root.join("src/deleted.txt").exists());
+        assert_eq!(read("intent.txt"), "intent to add\n");
+        app.undo_edit();
+        wait(&mut app, &mut frame, &settled);
+
+        open_dialog(&mut app, &mut frame, "d:changes:src", 2);
+        app.answer_dialog(true);
+        wait(&mut app, &mut frame, &settled);
+        assert_eq!(read("src/mixed.txt"), "staged\n");
+        assert_eq!(read("src/deleted.txt"), "restore this\n");
+        assert_eq!(read("intent.txt"), "intent to add\n");
+        app.undo_edit();
+        wait(&mut app, &mut frame, &settled);
+
+        open_dialog(&mut app, &mut frame, "g:changes", 3);
+        app.answer_dialog(true);
+        wait(&mut app, &mut frame, &settled);
+        assert!(!root.join("intent.txt").exists());
+        assert_eq!(read("untracked.txt"), "discard me\n");
+        app.undo_edit();
+        wait(&mut app, &mut frame, &settled);
+
+        let id = app.selected.unwrap();
+        app.project_mut(id).unwrap().filter.set_text("untracked.txt");
+        frame(&mut app, None);
+        open_dialog(&mut app, &mut frame, "g:unversioned", 1);
         write("later.txt", "created during confirmation\n");
         app.answer_dialog(true);
-        wait(&mut app, &mut frame, &|app| !app.is_applying_edit && app.current_project().is_some_and(|p| !p.is_refreshing));
+        wait(&mut app, &mut frame, &settled);
         assert!(app.dialog.is_none(), "{:?}", app.dialog.as_ref().map(|d| &d.message));
         assert_eq!(git(&["diff", "--cached", "--no-color"]), staged);
-        assert_eq!(read("mixed.txt"), "staged\n");
-        assert_eq!(read("deleted.txt"), "restore this\n");
-        for name in ["recreated.txt", "intent.txt", "untracked.txt"] {
-            assert!(!root.join(name).exists(), "{name} was discarded");
-        }
+        assert_eq!(read("src/mixed.txt"), "working tree\n");
+        assert_eq!(read("recreated.txt"), "untracked version\n");
+        assert!(!root.join("untracked.txt").exists());
         assert_eq!(read("later.txt"), "created during confirmation\n");
         assert_eq!(read("ignored.log"), "keep me\n");
         assert_eq!(read("nested/keep.txt"), "another repository\n");
         app.undo_edit();
         wait(&mut app, &mut frame, &|app| !app.is_applying_edit);
         assert!(!app.can_undo_edit());
-        assert_eq!(read("mixed.txt"), "working tree\n");
+        assert_eq!(read("src/mixed.txt"), "working tree\n");
         assert_eq!(read("recreated.txt"), "untracked version\n");
         assert_eq!(read("intent.txt"), "intent to add\n");
         assert_eq!(read("untracked.txt"), "discard me\n");
-        assert!(!root.join("deleted.txt").exists());
+        assert!(!root.join("src/deleted.txt").exists());
         assert_eq!(git(&["diff", "--cached", "--no-color"]), staged);
         assert_eq!(git(&["status", "--porcelain=v2"]), before.replace("? nested/", "? later.txt\n? nested/"));
     }

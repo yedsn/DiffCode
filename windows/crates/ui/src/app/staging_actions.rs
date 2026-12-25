@@ -301,7 +301,7 @@ impl App {
                 }
             }
             if let Some(p) = self.project_mut(id) {
-                p.refresh();
+                p.refresh_after_staging();
             }
         }
         let done = !parts.is_empty();

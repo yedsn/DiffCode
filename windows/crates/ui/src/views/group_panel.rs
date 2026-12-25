@@ -140,6 +140,7 @@ fn list(app: &mut App, vs: &mut ViewState, ui: &mut Ui, folder: &Path, listing: 
     let staging = app.settings.use_staging_area;
     let staging_buttons = app.settings.staging_buttons;
     let filtered = !app.group_filter.text.trim().is_empty();
+    let can_edit = !app.is_applying_edit;
     let mut clicks = RowClicks::default();
     let row_h = t.s(24.0);
     let list_id = ids::list();
@@ -147,8 +148,21 @@ fn list(app: &mut App, vs: &mut ViewState, ui: &mut Ui, folder: &Path, listing: 
     let view = ListView::new(list_id, area, row_h, &listing.ids, selected.as_deref()).multi(&multi).draggable().steady();
     let result = components::list(ui, vs.list(memory), view, |ui, i, r, selected, _| {
         let row = &rows[i];
-        let controls = split(&row.id).and_then(|(id, _)| app.project(id)).filter(|p| !staging || p.staging()).map(|p| ChangeControls {
-            inclusion: app.group_inclusion(row, &members, listing), staging: p.staging(), buttons: staging_buttons, filtered,
+        let controls = split(&row.id).and_then(|(id, own)| {
+            let p = app.project(id).filter(|p| !staging || p.staging())?;
+            let discard = can_edit && row.file().map_or_else(
+                || members.iter().position(|m| *m == id).and_then(|i| listing.files.get(i)).is_some_and(|files| {
+                    files.any(own, p.changes(), crate::app::edits::can_discard_unstaged)
+                }),
+                crate::app::edits::can_discard_unstaged,
+            );
+            Some(ChangeControls {
+                inclusion: app.group_inclusion(row, &members, listing),
+                staging: p.staging(),
+                buttons: staging_buttons,
+                discard,
+                filtered,
+            })
         });
         draw_working_change_row(ui, list_id, row, i, r, flat, selected, controls, &mut clicks);
     });
@@ -172,6 +186,12 @@ fn list(app: &mut App, vs: &mut ViewState, ui: &mut Ui, folder: &Path, listing: 
     if let Some((i, stage)) = clicks.stage {
         let parts = app.group_files_for(&HashSet::from([rows[i].id.clone()]), folder);
         app.set_staged(parts, stage);
+    }
+    if let Some(i) = clicks.discard {
+        let parts = app.group_files_for(&HashSet::from([rows[i].id.clone()]), folder);
+        if let Some((id, files)) = parts.into_iter().next() {
+            app.discard_changes(id, files);
+        }
     }
     if let Some(i) = result.drag {
         app.drag_group_rows(&rows[i].id, folder);

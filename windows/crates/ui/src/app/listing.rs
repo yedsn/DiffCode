@@ -146,6 +146,10 @@ impl FilesByPlace {
             Inclusion::Mixed
         }
     }
+
+    pub fn any(&self, row: Option<&str>, changes: &[FileChange], predicate: impl Fn(&FileChange) -> bool) -> bool {
+        self.under(row, changes).iter().any(|&i| predicate(&changes[i as usize]))
+    }
 }
 
 #[cfg(test)]

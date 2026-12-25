@@ -35,8 +35,9 @@ pub fn can_delete(change: &FileChange) -> bool {
     matches!(change.kind, ChangeKind::Untracked | ChangeKind::Added)
 }
 
-fn can_discard_unstaged(change: &FileChange) -> bool {
-    change.worktree_state != ' '
+pub fn can_discard_unstaged(change: &FileChange) -> bool {
+    !change.is_staged()
+        && change.worktree_state != ' '
         && change.kind != ChangeKind::Conflicted
         && !change.path.ends_with('/')
         && !(change.is_submodule && change.worktree_state == 'D')
@@ -248,27 +249,28 @@ impl App {
 
     // MARK: Rollback
 
-    pub fn can_discard_all(&self, id: ProjectId) -> bool {
-        !self.is_applying_edit && self.project(id).is_some_and(|p| !p.is_refreshing && p.changed_files().iter().any(can_discard_unstaged))
-    }
-
-    /// Discards the repository's unstaged changes regardless of selection, filter or list mode.
-    pub fn discard_all(&mut self, id: ProjectId) {
-        if !self.can_discard_all(id) {
+    /// Discards the working-tree edits represented by the clicked row.
+    pub fn discard_changes(&mut self, id: ProjectId, mut changes: Vec<FileChange>) {
+        if self.is_applying_edit {
             return;
         }
         let Some(p) = self.project(id) else { return };
         let head = (p.status.head_oid.clone(), p.status.branch.clone());
-        let (_, unstaged) = git::staging_entries(p.changed_files());
-        let (targets, skipped): (Vec<_>, Vec<_>) = unstaged.into_iter().partition(can_discard_unstaged);
+        changes.retain(|c| !c.is_staged() && c.worktree_state != ' ');
+        let (_, unstaged) = git::staging_entries(&changes);
+        let skipped = unstaged.iter().any(|c| !can_discard_unstaged(c));
+        let targets: Vec<_> = unstaged.into_iter().filter(can_discard_unstaged).collect();
+        if targets.is_empty() {
+            return;
+        }
         self.look_into_submodules(vec![(id, targets)], move |app, mut parts, notes| {
             let Some((_, targets)) = parts.pop() else { return };
             let Some(p) = app.project(id) else { return };
             let name = &p.name;
             let count = targets.len();
             let mut message = l(
-                "All unstaged changes listed here will be discarded. Staged changes are kept. Ctrl+Z undoes this operation.",
-                "将放弃当前仓库中列出的所有未暂存更改，已暂存的内容会保留。可以用 Ctrl+Z 撤销。",
+                "These unstaged changes will be discarded. Staged changes are kept. Ctrl+Z undoes this operation.",
+                "将放弃这些文件的未暂存更改，已暂存的内容会保留。可以用 Ctrl+Z 撤销。",
             );
             if targets.iter().any(|c| c.kind == ChangeKind::Untracked || c.worktree_state == 'A') {
                 message.push(' ');
@@ -278,7 +280,7 @@ impl App {
                     l("New files go to the Recycle Bin.", "新增文件会移到回收站。")
                 });
             }
-            if !skipped.is_empty() {
+            if skipped {
                 message.push_str("\n\n");
                 message.push_str(&l(
                     "Conflicts, missing submodules and nested repositories are kept as they are.",
@@ -289,21 +291,27 @@ impl App {
                 message.push_str("\n\n");
                 message.push_str(&note);
             }
+            let title = if let [file] = targets.as_slice() {
+                let file = file.name();
+                lf!("Discard changes to “{file}” in “{name}”?", "放弃“{name}”中“{file}”的更改？")
+            } else {
+                lf!("Discard changes in {count} files in “{name}”?", "放弃“{name}”中 {count} 个文件的更改？")
+            };
             app.ask(
                 DialogRequest::new(
                     DialogStyle::Destructive,
-                    Icon::Delete,
-                    lf!("Discard changes in {count} files in “{name}”?", "放弃“{name}”中 {count} 个文件的更改？"),
-                    l("Discard All Changes", "放弃所有更改"),
+                    Icon::ArrowUndo,
+                    title,
+                    l("Discard Changes", "放弃更改"),
                 )
                 .message(message)
                 .with_files(&targets, 8)
-                .confirm(move |app| app.discard_all_now(id, head, targets)),
+                .confirm(move |app| app.discard_changes_now(id, head, targets)),
             );
         });
     }
 
-    fn discard_all_now(&mut self, id: ProjectId, head: (Option<String>, Option<String>), mut targets: Vec<FileChange>) {
+    fn discard_changes_now(&mut self, id: ProjectId, head: (Option<String>, Option<String>), mut targets: Vec<FileChange>) {
         if self.is_applying_edit || !self.viewer.save_edits() {
             return;
         }
