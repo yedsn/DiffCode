@@ -132,7 +132,7 @@ impl App {
         }
         let Some(id) = self.selected else { return };
         let p = self.project(id).expect("project");
-        if p.is_committing || (p.uses_staging_area && !p.staging()) {
+        if p.is_committing || (p.uses_staging_area && (!p.staging() || self.is_applying_edit)) {
             return;
         }
         if let Some(operation) = p.status.operation {
@@ -152,8 +152,9 @@ impl App {
             return;
         }
         let message = p.commit_message.text.clone();
-        let targets = p.included_changes();
         let amend = p.amend;
+        let targets: Vec<_> = p.commit_candidates(amend).cloned().collect();
+        let unstaged = p.commits_unstaged(amend);
         if message.trim().is_empty() {
             self.show_toast(l("Write a commit message first", "先写提交说明"));
             self.focus_commit_message();
@@ -179,7 +180,9 @@ impl App {
             move || {
                 // A file just ticked may be being added to git: the commit waits for it.
                 let _turn = super::staging_actions::index_turn();
-                if staging {
+                if unstaged {
+                    crate::core::staging::commit_unstaged(&text, &url)
+                } else if staging {
                     // The staging-area mode (#35): what the index has, as `git commit` takes it.
                     crate::core::staging::commit_index(&text, amend, &url)
                 } else if partial.is_empty() {

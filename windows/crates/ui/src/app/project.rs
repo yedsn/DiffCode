@@ -668,6 +668,19 @@ impl Project {
         self.included().cloned().collect()
     }
 
+    pub fn commits_unstaged(&self, amend: bool) -> bool {
+        self.staging() && self.status.staged.is_empty() && !amend && self.status.operation.is_none()
+    }
+
+    /// The commit preview also includes the working tree when there are no staged files.
+    pub fn commit_candidates(&self, amend: bool) -> impl Iterator<Item = &FileChange> {
+        let unstaged = self.commits_unstaged(amend);
+        let changes = if unstaged { self.changed_files() } else { self.changes() };
+        changes.iter().filter(move |c| {
+            if unstaged { crate::core::staging::can_commit_unstaged(c) } else { self.is_included(c) }
+        })
+    }
+
     /// A file's tick in the Changes list: mixed when some of its lines stay out of the commit.
     pub fn inclusion(&self, change: &FileChange) -> Inclusion {
         if !self.is_included(change) {

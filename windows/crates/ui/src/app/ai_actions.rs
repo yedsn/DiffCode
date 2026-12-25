@@ -212,7 +212,7 @@ impl App {
         let mut amend = false;
         let projects: Vec<ProjectId> = match &target {
             MessageTarget::Group(folder) => {
-                self.group_projects(folder).into_iter().filter(|m| self.project(*m).is_some_and(|p| !p.included_changes().is_empty())).collect()
+                self.group_projects(folder).into_iter().filter(|m| self.project(*m).is_some_and(|p| p.commit_candidates(false).next().is_some())).collect()
             }
             MessageTarget::Project(id) => {
                 let Some(p) = self.project(*id) else { return };
@@ -227,7 +227,7 @@ impl App {
                     return;
                 }
                 amend = p.amend;
-                if p.included_changes().is_empty() && !amend {
+                if p.commit_candidates(amend).next().is_none() && !amend {
                     Vec::new()
                 } else {
                     vec![*id]
@@ -249,11 +249,13 @@ impl App {
         let work: Vec<(PathBuf, Vec<FileChange>, Vec<PartialFile>, bool)> = projects
             .iter()
             .filter_map(|m| {
-                let (whole, partial) = self.ticked_parts(*m);
-                self.project(*m).map(|p| (p.url.clone(), whole, partial, p.staging()))
+                let p = self.project(*m)?;
+                let unstaged = p.commits_unstaged(amend);
+                let (whole, partial) = if unstaged { (p.commit_candidates(amend).cloned().collect(), Vec::new()) } else { self.ticked_parts(*m) };
+                Some((p.url.clone(), whole, partial, p.staging() && !unstaged))
             })
             .collect();
-        let staging = work.iter().any(|w| w.3);
+        let staging = self.settings.use_staging_area;
         let Some(root) = work.first().map(|w| w.0.clone()) else { return };
         let cancel = CancelToken::new();
         let serial = SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -279,7 +281,7 @@ impl App {
                 if diffs.is_empty() {
                     return Err(RunError::Failed {
                         message: if staging {
-                            l("What is staged has no changes to describe.", "暂存区里没有可描述的改动。")
+                            l("There are no changes to describe.", "没有可描述的改动。")
                         } else {
                             l("The ticked files have no changes to describe.", "勾选的文件里没有可描述的改动。")
                         },

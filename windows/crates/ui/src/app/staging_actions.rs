@@ -36,7 +36,7 @@ pub fn index_turn() -> std::sync::MutexGuard<'static, ()> {
 /// What to say when nothing would go into a commit.
 pub fn nothing_to_commit_hint(staging: bool) -> String {
     if staging {
-        l("Stage the files to commit first", "先暂存要提交的文件")
+        l("Nothing to commit", "没有可提交的改动")
     } else {
         l("Tick the files to commit", "先勾选要提交的文件")
     }
@@ -591,6 +591,17 @@ mod tests {
         wait(&mut app, &|a| a.projects[0].changes().iter().all(|c| c.stage.is_none()));
         assert!(app.projects[0].is_included(&change(&app, "app.txt")));
         assert!(!app.projects[0].is_included(&change(&app, "docs/plan.md")));
+
+        app.set_staging_area(true);
+        wait(&mut app, &|a| a.projects[0].staging() && a.projects[0].changes().len() == 3);
+        assert!(index().is_empty());
+        app.projects[0].filter.set_text("app.txt");
+        app.projects[0].commit_message.set_text("Commit without staging");
+        app.commit_current(false);
+        wait(&mut app, &|a| !a.projects[0].is_committing && a.projects[0].changes().is_empty());
+        assert_eq!(output(&["show", "HEAD:app.txt"]).trim(), "changed\nextra");
+        assert_eq!(output(&["show", "HEAD:docs/plan.md"]).trim(), "x");
+        assert_eq!(output(&["show", "HEAD:docs/spec.md"]).trim(), "x");
     }
 
     #[test]

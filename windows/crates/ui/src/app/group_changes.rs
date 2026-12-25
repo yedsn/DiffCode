@@ -563,7 +563,7 @@ impl App {
     /// One message, a commit in each repository with ticked files, as the IDE commits several repositories at once.
     pub fn commit_group(&mut self) {
         let Some(folder) = self.group_in_view() else { return };
-        if self.is_group_committing {
+        if self.is_group_committing || (self.settings.use_staging_area && self.is_applying_edit) {
             return;
         }
         let message = self.group_message_text(&folder);
@@ -576,7 +576,7 @@ impl App {
         if members.iter().filter_map(|id| self.project(*id)).any(|p| p.uses_staging_area && !p.staging()) {
             return;
         }
-        let picked: Vec<ProjectId> = members.into_iter().filter(|id| self.project(*id).is_some_and(|p| !p.included_changes().is_empty())).collect();
+        let picked: Vec<ProjectId> = members.into_iter().filter(|id| self.project(*id).is_some_and(|p| p.commit_candidates(false).next().is_some())).collect();
         if picked.is_empty() {
             self.show_toast(super::staging_actions::nothing_to_commit_hint(self.settings.use_staging_area));
             return;
@@ -597,7 +597,7 @@ impl App {
         let mut work = Vec::new();
         for id in &picked {
             let Some(p) = self.project_mut(*id) else { continue };
-            let targets = p.included_changes();
+            let targets: Vec<_> = p.commit_candidates(false).cloned().collect();
             // Files with lines left out go in part; the rest as they are.
             let partial: Vec<PartialFile> = targets
                 .iter()
@@ -605,7 +605,7 @@ impl App {
                 .collect();
             let whole: Vec<FileChange> = targets.iter().filter(|c| p.excluded_lines.get(&c.path).is_none_or(|e| e.is_empty())).cloned().collect();
             p.is_committing = true;
-            work.push((*id, p.url.clone(), targets, whole, partial, p.staging()));
+            work.push((*id, p.url.clone(), targets, whole, partial, p.staging(), p.commits_unstaged(false)));
         }
         self.is_group_committing = true;
         let text = message.clone();
@@ -613,9 +613,10 @@ impl App {
             move || {
                 let _turn = super::staging_actions::index_turn();
                 work.into_iter()
-                    .map(|(id, url, targets, whole, partial, staging)| {
-                        // In the staging-area mode (#35), what each index has.
-                        let result = if staging {
+                    .map(|(id, url, targets, whole, partial, staging, unstaged)| {
+                        let result = if unstaged {
+                            crate::core::staging::commit_unstaged(&text, &url)
+                        } else if staging {
                             crate::core::staging::commit_index(&text, false, &url)
                         } else if partial.is_empty() {
                             commit::commit(&text, &targets, false, &url)

@@ -22,6 +22,7 @@ struct Summary {
     included: usize,
     /// The staging-area mode (#35): what is included is what is staged.
     staging: bool,
+    unstaged: bool,
     partial: usize,
     added: usize,
     deleted: usize,
@@ -34,10 +35,11 @@ struct Summary {
 fn summary(app: &App, id: ProjectId) -> Option<Summary> {
     let p = app.project(id)?;
     let staging = p.staging();
+    let unstaged = p.commits_unstaged(p.amend);
     let (mut included, mut added, mut deleted) = (0, 0, 0);
     // Lines left out of a file do not count. In the staging-area mode (#35), the index's own counts are exact.
     let mut out = Vec::new();
-    for change in p.included() {
+    for change in p.commit_candidates(p.amend) {
         included += 1;
         added += change.additions.unwrap_or(0);
         deleted += change.deletions.unwrap_or(0);
@@ -55,6 +57,7 @@ fn summary(app: &App, id: ProjectId) -> Option<Summary> {
     let has_message = !p.commit_message.text.trim().is_empty();
     let can_commit = (if merging { p.status.conflict_count() == 0 } else { (included > 0 || amend) && operation.is_none() })
         && !p.is_committing
+        && !(p.uses_staging_area && (!staging || app.is_applying_edit))
         && has_message;
     let warning = if amend {
         p.amend_pushed_to.first().map(|remote| {
@@ -64,7 +67,7 @@ fn summary(app: &App, id: ProjectId) -> Option<Summary> {
     } else {
         None
     };
-    Some(Summary { included, staging, partial, added, deleted, operation, amend, can_commit, warning })
+    Some(Summary { included, staging, unstaged, partial, added, deleted, operation, amend, can_commit, warning })
 }
 
 /// The narrowest the commit box gets beside the list (#43).
@@ -128,10 +131,12 @@ pub fn commit_panel(app: &mut App, _vs: &mut ViewState, ui: &mut Ui, platform: &
         } else {
             lf!("Amending {head}, adding {n} of {changes} files", "修改 {head}，加入 {n} / {changes} 个文件") + &in_part
         }
+    } else if s.unstaged && n > 0 {
+        lf!("{n} unstaged files to commit", "将提交 {n} 个未暂存文件")
     } else if s.staging {
         // "3 files staged": what Commit takes in the staging-area mode (#35).
         match n {
-            0 => l("Nothing staged · tick files to stage them", "暂存区是空的 · 勾选文件即可暂存"),
+            0 => l("Nothing to commit", "没有可提交的改动"),
             1 => l("1 file staged to commit", "已暂存 1 个文件，将提交"),
             _ => lf!("{n} files staged to commit", "已暂存 {n} 个文件，将提交"),
         }
@@ -336,6 +341,10 @@ pub fn commit_panel(app: &mut App, _vs: &mut ViewState, ui: &mut Ui, platform: &
         l("Replace the last commit, then push (Ctrl+Enter)", "替换上一次提交，然后推送 (Ctrl+Enter)")
     } else if s.amend {
         l("Replace the last commit (Ctrl+Enter)", "替换上一次提交 (Ctrl+Enter)")
+    } else if s.unstaged && then_push {
+        l("Commit all unstaged changes, then push (Ctrl+Enter)", "提交所有未暂存更改，然后推送 (Ctrl+Enter)")
+    } else if s.unstaged {
+        l("Commit all unstaged changes (Ctrl+Enter)", "提交所有未暂存更改 (Ctrl+Enter)")
     } else if s.staging && then_push {
         l("Commit what is staged, then push (Ctrl+Enter)", "提交暂存区里的内容，然后推送 (Ctrl+Enter)")
     } else if s.staging {

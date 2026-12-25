@@ -368,6 +368,28 @@ pub fn commit_index(message: &str, amend: bool, root: &Path) -> Result<CommitRes
     Ok(CommitResult { hash, is_root, file_count: count, message: text, amended })
 }
 
+/// Ordinary working-tree changes that can go into a commit when the staging area is empty.
+pub fn can_commit_unstaged(change: &FileChange) -> bool {
+    change.worktree_state != ' ' && change.kind != ChangeKind::Conflicted && !change.path.ends_with('/')
+}
+
+/// Commits the working tree using a temporary index so that a refused commit leaves the real index alone.
+pub fn commit_unstaged(message: &str, root: &Path) -> Result<CommitResult> {
+    let directory = crate::remote::git_directory(root);
+    let status = git::read_status(root, directory.as_deref(), true)?;
+    if !status.staged.is_empty() || status.operation.is_some() || status.conflict_count() > 0 {
+        return Err(Failure::new(l(
+            "The staging area or repository state changed. Review the changes and try again.",
+            "暂存区或仓库状态已变化，请检查变更后重试。",
+        )));
+    }
+    let changes: Vec<_> = status.changes.into_iter().filter(can_commit_unstaged).collect();
+    if changes.is_empty() {
+        return Err(Failure::new(l("There are no changes to commit.", "没有可提交的改动。")));
+    }
+    crate::commit::commit_partial(message, &changes, &[], false, root)
+}
+
 /// What committing the index would bring, as `git diff --stat --patch` prints it; with `amend`, the whole amended commit.
 pub fn staged_diff(amend: bool, root: &Path) -> Result<String> {
     let mut args: Vec<String> =
@@ -578,6 +600,45 @@ mod tests {
         let amended = commit_index("Add a and b", true, root).unwrap();
         assert_eq!(amended.amended.as_deref(), Some(made.hash.as_str()));
         assert_eq!(sh(root, &["log", "--format=%s"]), "Add a and b\n");
+    }
+
+    #[test]
+    fn unstaged_commit_leaves_the_index_alone_if_a_hook_refuses() {
+        if !git::is_available() {
+            return;
+        }
+        let dir = repo();
+        let root = dir.path();
+        write(root, ".gitignore", "*.log\n");
+        write(root, "keep.log", "ignored\n");
+        write(root, "new.txt", "new\n");
+        let hooks = root.join(".git/hooks");
+        std::fs::create_dir_all(&hooks).unwrap();
+        let hook = hooks.join("pre-commit");
+        std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        sh(root, &["config", "core.hooksPath", ".git/hooks"]);
+        assert!(commit_unstaged("First commit", root).is_err());
+        assert!(crate::commit::head(root).is_err());
+        assert_eq!(sh(root, &["ls-files", "--stage"]), "");
+        assert_eq!(read(root, "new.txt"), "new\n");
+
+        std::fs::remove_file(hook).unwrap();
+        let made = commit_unstaged("First commit", root).unwrap();
+        assert!(made.is_root);
+        assert_eq!(sh(root, &["ls-tree", "--name-only", "HEAD"]), ".gitignore\nnew.txt\n");
+        assert_eq!(sh(root, &["diff", "--cached"]), "");
+
+        write(root, "new.txt", "staged\n");
+        sh(root, &["add", "new.txt"]);
+        write(root, "new.txt", "working tree\n");
+        assert!(commit_unstaged("Stale request", root).is_err());
+        assert_eq!(sh(root, &["show", ":new.txt"]), "staged\n");
+        assert_eq!(crate::commit::head(root).unwrap(), made.hash);
     }
 
     #[test]

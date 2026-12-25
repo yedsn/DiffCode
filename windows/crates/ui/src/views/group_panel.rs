@@ -351,6 +351,7 @@ fn commit_height(app: &App, ui: &mut Ui, column_h: f32) -> f32 {
 fn commit_panel(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, folder: &Path, members: &[ProjectId], rect: Rect, column_h: f32) {
     let t = ui.theme;
     let mut included = 0;
+    let mut unstaged = 0;
     let mut total = 0;
     let mut repositories = 0;
     let mut partial = 0;
@@ -359,7 +360,7 @@ fn commit_panel(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, folder:
         total += p.changed_files().len();
         let (mut picked, mut more, mut fewer) = (0, 0, 0);
         let mut out = Vec::new();
-        for change in p.included() {
+        for change in p.commit_candidates(false) {
             picked += 1;
             more += change.additions.unwrap_or(0);
             fewer += change.deletions.unwrap_or(0);
@@ -373,6 +374,9 @@ fn commit_panel(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, folder:
         }
         repositories += 1;
         included += picked;
+        if p.commits_unstaged(false) {
+            unstaged += picked;
+        }
         partial += out.iter().filter(|s| !s.is_empty()).count();
         let out_added: usize = out.iter().map(|s| s.iter().filter(|l| !l.removed).count()).sum();
         let out_removed: usize = out.iter().map(|s| s.iter().filter(|l| l.removed).count()).sum();
@@ -381,13 +385,16 @@ fn commit_panel(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, folder:
     }
     let committing = app.is_group_committing;
     let has_message = !app.group_message_text(folder).trim().is_empty();
-    let can_commit = included > 0 && !committing && has_message;
+    let staging = app.settings.use_staging_area;
+    let staging_ready = !staging || (!app.is_applying_edit && members.iter().filter_map(|id| app.project(*id)).all(|p| p.staging()));
+    let can_commit = included > 0 && !committing && has_message && staging_ready;
 
     ui.hline(rect.x, rect.y, rect.w, t.hairline);
     let inner = rect.inset_by(t.s(10.0), t.s(7.0), t.s(10.0), t.s(10.0));
     let mut y = inner.y;
-    let staging = app.settings.use_staging_area;
-    let mut text = if staging {
+    let mut text = if unstaged > 0 {
+        lf!("{included} files to commit · {unstaged} unstaged", "将提交 {included} 个文件 · {unstaged} 个未暂存")
+    } else if staging {
         lf!("{included} staged files to commit", "已暂存 {included} 个文件，将提交")
     } else {
         lf!("{included} of {total} files to commit", "将提交 {included} / {total} 个文件")
@@ -464,6 +471,8 @@ fn commit_panel(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, folder:
         crate::app::staging_actions::nothing_to_commit_hint(staging)
     } else if !has_message {
         l("Write a commit message first", "先写提交说明")
+    } else if unstaged > 0 {
+        l("Commit staged files, or all changes in repositories with nothing staged (Ctrl+Enter)", "各仓库优先提交已暂存内容，暂存区为空时提交全部改动 (Ctrl+Enter)")
     } else if staging {
         l("Commit what is staged, in each repository (Ctrl+Enter)", "在各个仓库里提交暂存区里的内容 (Ctrl+Enter)")
     } else {
