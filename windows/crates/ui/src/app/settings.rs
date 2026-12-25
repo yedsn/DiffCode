@@ -541,6 +541,8 @@ pub struct Settings {
     /// The Changes list is git's index, staged and unstaged, and Commit commits what is staged (#35); off, ticks pick
     /// what to commit and the index is left alone.
     pub use_staging_area: bool,
+    /// Use plus and minus buttons for staging controls in the Changes list.
+    pub staging_buttons: bool,
     /// Commit and Push shows the push dialog before pushing (#62); off, it pushes to the upstream at once.
     pub confirm_commit_push: bool,
     /// The commit button pushes after the commit, and says so (#121): the way last picked in its menu.
@@ -733,6 +735,7 @@ impl Default for Settings {
             follow_file: false,
             show_ignored_files: false,
             use_staging_area: false,
+            staging_buttons: false,
             confirm_commit_push: true,
             commit_then_push: false,
             network_proxy: None,
@@ -960,6 +963,7 @@ impl Settings {
         s.follow_file = b("followFile").unwrap_or(false);
         s.show_ignored_files = b("showIgnoredFiles").unwrap_or(false);
         s.use_staging_area = b("useStagingArea").unwrap_or(false);
+        s.staging_buttons = b("stagingButtons").unwrap_or(false);
         s.confirm_commit_push = b("confirmCommitPush").unwrap_or(true);
         s.commit_then_push = b("commitThenPush").unwrap_or(false);
         s.network_proxy = name("networkProxy");
@@ -1143,6 +1147,7 @@ impl Settings {
         put("followFile", self.follow_file.to_string());
         put("showIgnoredFiles", self.show_ignored_files.to_string());
         put("useStagingArea", self.use_staging_area.to_string());
+        put("stagingButtons", self.staging_buttons.to_string());
         put("confirmCommitPush", self.confirm_commit_push.to_string());
         put("commitThenPush", self.commit_then_push.to_string());
         if let Some(p) = &self.network_proxy {
@@ -1421,6 +1426,9 @@ mod tests {
         assert_eq!(s.appearance, Appearance::Dark);
         assert_eq!(s.light_scheme, "default");
         assert_eq!(s.author_avatars, AuthorAvatars::GitHub);
+        assert!(!s.staging_buttons);
+        assert!(!s.use_staging_area);
+        s.staging_buttons = true;
         s.author_avatars = AuthorAvatars::Letters;
         s.light_scheme = "custom:My Theme".into();
         s.unified = true;

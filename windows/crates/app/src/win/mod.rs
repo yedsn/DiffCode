@@ -2231,6 +2231,226 @@ mod tests {
         assert_eq!(app.settings.project_order, ProjectOrder::Recent);
         frame(&mut app, None);
         assert_eq!(app.popup, Some(Popup::Settings));
+
+        app.settings_section = SettingsSection::Git;
+        frame(&mut app, None);
+        let pos = Point::new(800.0, 245.0);
+        frame(&mut app, Some(Event::MouseMove(pos)));
+        frame(&mut app, Some(Event::MouseDown { pos, button: MouseButton::Left, clicks: 1, mods: Modifiers::NONE }));
+        frame(&mut app, Some(Event::MouseUp { pos, button: MouseButton::Left, mods: Modifiers::NONE }));
+        assert!(app.settings.staging_buttons);
+        assert!(!app.settings.use_staging_area);
+    }
+
+    #[test]
+    fn discard_all_changes_preserves_staging_and_undoes_in_one_step() {
+        use super::*;
+        use diffcode_ui::app::{settings::Settings, App};
+        use diffcode_ui::layout::Region;
+        use std::time::Duration;
+
+        let work = tempfile::tempdir().unwrap();
+        let root = work.path();
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git").current_dir(root).args(args).output().unwrap();
+            assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+            String::from_utf8(output.stdout).unwrap()
+        };
+        let write = |name: &str, data: &str| std::fs::write(root.join(name), data).unwrap();
+        let read = |name: &str| std::fs::read_to_string(root.join(name)).unwrap();
+        git(&["init", "-q"]);
+        git(&["config", "core.autocrlf", "false"]);
+        write("mixed.txt", "committed\n");
+        write("deleted.txt", "restore this\n");
+        write("recreated.txt", "committed before removal\n");
+        write(".gitignore", "*.log\n");
+        git(&["add", "-A"]);
+        git(&["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "start"]);
+        write("mixed.txt", "staged\n");
+        write("staged.txt", "staged new file\n");
+        git(&["add", "mixed.txt", "staged.txt"]);
+        git(&["rm", "-q", "recreated.txt"]);
+        write("mixed.txt", "working tree\n");
+        std::fs::remove_file(root.join("deleted.txt")).unwrap();
+        write("recreated.txt", "untracked version\n");
+        write("intent.txt", "intent to add\n");
+        git(&["add", "-N", "intent.txt"]);
+        write("untracked.txt", "discard me\n");
+        write("ignored.log", "keep me\n");
+        git(&["init", "-q", "nested"]);
+        write("nested/keep.txt", "another repository\n");
+        let staged = git(&["diff", "--cached", "--no-color"]);
+        let before = git(&["status", "--porcelain=v2"]);
+
+        let mut app = App::new(Settings::default());
+        app.settings.projects.push(root.to_path_buf());
+        app.settings.projects.push(root.join("nested"));
+        app.settings.check_updates = false;
+        app.settings.ui_font_size = 13.0;
+        let hwnd = HWND::default();
+        let backend = Rc::new(DxBackend::new().expect("DirectWrite"));
+        let mut painter = DxPainter::new(backend.clone(), hwnd);
+        let mut platform = WinPlatform {
+            hwnd,
+            backend: backend.clone(),
+            quit: false,
+            clipboard: WinClipboard { hwnd },
+            wake: Arc::new(AtomicBool::new(false)),
+            pending_drag: None,
+            pending_command: None,
+            notes: notify::Notes::new(hwnd),
+        };
+        let mut state = UiState::default();
+        let mut frame = |app: &mut App, event: Option<Event>| {
+            if let Some(event) = &event {
+                state.observe(event);
+            }
+            let theme = app.theme(false);
+            let mut ui = Ui::begin(&mut state, &mut painter, &*backend, &theme, event, Size::new(1100.0, 700.0));
+            app.frame(&mut ui, &mut platform);
+            ui.finish();
+        };
+        frame(&mut app, None);
+        let wait = |app: &mut App, frame: &mut dyn FnMut(&mut App, Option<Event>), done: &dyn Fn(&App) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while !done(app) {
+                assert!(Instant::now() < deadline, "discard operation did not settle");
+                frame(app, None);
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        wait(&mut app, &mut frame, &|app| app.current_project().is_some_and(|p| p.has_loaded && !p.is_refreshing));
+        let id = app.selected.unwrap();
+        assert_eq!(app.current_project().unwrap().url, root);
+        app.project_mut(id).unwrap().filter.set_text("does not match any files");
+        frame(&mut app, None);
+        let list = app.layout_shape().rect(Region::List).unwrap();
+        let open_dialog = |app: &mut App, frame: &mut dyn FnMut(&mut App, Option<Event>)| {
+            let pos = Point::new(list.right() - 51.0, 19.0);
+            frame(app, Some(Event::MouseMove(pos)));
+            frame(app, Some(Event::MouseDown { pos, button: MouseButton::Left, clicks: 1, mods: Modifiers::NONE }));
+            frame(app, Some(Event::MouseUp { pos, button: MouseButton::Left, mods: Modifiers::NONE }));
+            assert_eq!(app.dialog.as_ref().expect("discard confirmation").items.len(), 5);
+        };
+        open_dialog(&mut app, &mut frame);
+        app.answer_dialog(false);
+        assert_eq!(git(&["status", "--porcelain=v2"]), before);
+        let pos = Point::new(list.right() - 21.0, 19.0);
+        frame(&mut app, Some(Event::MouseMove(pos)));
+        frame(&mut app, Some(Event::MouseDown { pos, button: MouseButton::Left, clicks: 1, mods: Modifiers::NONE }));
+        frame(&mut app, Some(Event::MouseUp { pos, button: MouseButton::Left, mods: Modifiers::NONE }));
+        wait(&mut app, &mut frame, &|app| app.current_project().is_some_and(|p| p.staging() && !p.is_refreshing));
+        open_dialog(&mut app, &mut frame);
+        write("later.txt", "created during confirmation\n");
+        app.answer_dialog(true);
+        wait(&mut app, &mut frame, &|app| !app.is_applying_edit && app.current_project().is_some_and(|p| !p.is_refreshing));
+        assert!(app.dialog.is_none(), "{:?}", app.dialog.as_ref().map(|d| &d.message));
+        assert_eq!(git(&["diff", "--cached", "--no-color"]), staged);
+        assert_eq!(read("mixed.txt"), "staged\n");
+        assert_eq!(read("deleted.txt"), "restore this\n");
+        for name in ["recreated.txt", "intent.txt", "untracked.txt"] {
+            assert!(!root.join(name).exists(), "{name} was discarded");
+        }
+        assert_eq!(read("later.txt"), "created during confirmation\n");
+        assert_eq!(read("ignored.log"), "keep me\n");
+        assert_eq!(read("nested/keep.txt"), "another repository\n");
+        app.undo_edit();
+        wait(&mut app, &mut frame, &|app| !app.is_applying_edit);
+        assert!(!app.can_undo_edit());
+        assert_eq!(read("mixed.txt"), "working tree\n");
+        assert_eq!(read("recreated.txt"), "untracked version\n");
+        assert_eq!(read("intent.txt"), "intent to add\n");
+        assert_eq!(read("untracked.txt"), "discard me\n");
+        assert!(!root.join("deleted.txt").exists());
+        assert_eq!(git(&["diff", "--cached", "--no-color"]), staged);
+        assert_eq!(git(&["status", "--porcelain=v2"]), before.replace("? nested/", "? later.txt\n? nested/"));
+    }
+
+    #[test]
+    fn staging_controls_act_on_the_clicked_file_or_group() {
+        use super::*;
+        use diffcode_ui::app::settings::Settings;
+        use diffcode_ui::app::App;
+        use std::time::Duration;
+
+        let work = tempfile::tempdir().unwrap();
+        let root = work.path().join("repo");
+        std::fs::create_dir(&root).unwrap();
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git").current_dir(&root).args(args).output().unwrap();
+            assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+            String::from_utf8(output.stdout).unwrap()
+        };
+        git(&["init", "-q"]);
+        git(&["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "start", "--allow-empty"]);
+        std::fs::write(root.join("loose.txt"), "unsaved in git\n").unwrap();
+        let mut app = App::new(Settings::default());
+        app.settings.projects.push(root.clone());
+        app.settings.check_updates = false;
+        app.settings.ui_font_size = 13.0;
+
+        let hwnd = HWND::default();
+        let backend = Rc::new(DxBackend::new().expect("DirectWrite"));
+        let mut painter = DxPainter::new(backend.clone(), hwnd);
+        let mut platform = WinPlatform {
+            hwnd,
+            backend: backend.clone(),
+            quit: false,
+            clipboard: WinClipboard { hwnd },
+            wake: Arc::new(AtomicBool::new(false)),
+            pending_drag: None,
+            pending_command: None,
+            notes: notify::Notes::new(hwnd),
+        };
+        let mut state = UiState::default();
+        let mut frame = |app: &mut App, event: Option<Event>| {
+            if let Some(event) = &event {
+                state.observe(event);
+            }
+            let theme = app.theme(false);
+            let mut ui = Ui::begin(&mut state, &mut painter, &*backend, &theme, event, Size::new(1100.0, 700.0));
+            app.frame(&mut ui, &mut platform);
+            ui.finish();
+        };
+        let click = |app: &mut App, frame: &mut dyn FnMut(&mut App, Option<Event>), pos| {
+            frame(app, Some(Event::MouseMove(pos)));
+            frame(app, Some(Event::MouseDown { pos, button: MouseButton::Left, clicks: 1, mods: Modifiers::NONE }));
+            frame(app, Some(Event::MouseUp { pos, button: MouseButton::Left, mods: Modifiers::NONE }));
+        };
+        let wait = |app: &mut App, frame: &mut dyn FnMut(&mut App, Option<Event>), done: &dyn Fn(&App) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while !done(app) {
+                assert!(Instant::now() < deadline, "staging view did not settle");
+                frame(app, None);
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            frame(app, None);
+        };
+        frame(&mut app, None);
+        wait(&mut app, &mut frame, &|app| app.current_project().is_some_and(|p| p.changes().len() == 1 && !p.is_refreshing));
+        let list = app.layout_shape().rect(diffcode_ui::layout::Region::List).unwrap();
+        let x = list.right();
+        click(&mut app, &mut frame, Point::new(x - 21.0, 19.0));
+        assert!(app.settings.use_staging_area);
+        wait(&mut app, &mut frame, &|app| app.current_project().is_some_and(|p| p.staging() && !p.is_refreshing));
+        assert!(git(&["diff", "--cached", "--name-only"]).is_empty());
+
+        click(&mut app, &mut frame, Point::new(list.x + 49.0, 79.0));
+        wait(&mut app, &mut frame, &|app| app.current_project().unwrap().changes().iter().any(|c| c.is_staged()));
+        assert_eq!(git(&["diff", "--cached", "--name-only"]).trim(), "loose.txt");
+        app.settings.staging_buttons = true;
+        frame(&mut app, None);
+        click(&mut app, &mut frame, Point::new(x - 22.0, 79.0));
+        wait(&mut app, &mut frame, &|app| app.current_project().unwrap().changes().iter().all(|c| !c.is_staged()));
+        assert!(git(&["diff", "--cached", "--name-only"]).is_empty());
+
+        click(&mut app, &mut frame, Point::new(x - 22.0, 55.0));
+        wait(&mut app, &mut frame, &|app| app.current_project().unwrap().changes().iter().any(|c| c.is_staged()));
+        assert_eq!(git(&["diff", "--cached", "--name-only"]).trim(), "loose.txt");
+        click(&mut app, &mut frame, Point::new(x - 22.0, 55.0));
+        wait(&mut app, &mut frame, &|app| app.current_project().unwrap().changes().iter().all(|c| !c.is_staged()));
+        assert!(git(&["diff", "--cached", "--name-only"]).is_empty());
+        assert_eq!(std::fs::read_to_string(root.join("loose.txt")).unwrap(), "unsaved in git\n");
     }
 
     /// The real request the update check makes, through WinINet and whatever proxy Windows is set to use. It needs

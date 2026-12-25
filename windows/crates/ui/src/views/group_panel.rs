@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use super::components::{self, ListView, ViewState};
-use super::project_panel::{add_patch_items, draw_change_row, hover_tip, reveal_items, tab_button, RowClicks};
+use super::project_panel::{add_patch_items, add_staging_items, draw_working_change_row, hover_tip, reveal_items, staging_toggle, tab_button, ChangeControls, RowClicks};
 use crate::app::change_tree::{ChangeRow, RowKind};
 use crate::app::edits::{can_delete, can_rollback};
 use crate::app::group_changes::split;
@@ -103,6 +103,7 @@ fn tabs(app: &mut App, ui: &mut Ui, folder: &Path, total: usize, rect: Rect) {
         right -= t.s(4.0);
         r
     };
+    staging_toggle(app, ui, next());
     let flat = app.settings.flat_list;
     let icon = if flat { Icon::List } else { Icon::TextBulletListTree };
     if icon_button(ui, Id::new("group-flat"), next(), icon, &l("Toggle Tree / Flat List", "切换 目录树 / 平铺列表"), true, false).clicked {
@@ -137,13 +138,19 @@ fn list(app: &mut App, vs: &mut ViewState, ui: &mut Ui, folder: &Path, listing: 
     let multi = app.group_selected_ids.clone();
     let flat = app.settings.flat_list;
     let staging = app.settings.use_staging_area;
+    let staging_buttons = app.settings.staging_buttons;
+    let filtered = !app.group_filter.text.trim().is_empty();
     let mut clicks = RowClicks::default();
     let row_h = t.s(24.0);
     let list_id = ids::list();
     let memory = list_id.with(("group-changes", folder));
     let view = ListView::new(list_id, area, row_h, &listing.ids, selected.as_deref()).multi(&multi).draggable().steady();
-    let result = components::list(ui, vs.list(memory), view, |ui, i, r, _, _| {
-        draw_change_row(ui, list_id, &rows[i], i, r, flat, Some((app.group_inclusion(&rows[i], &members, listing), staging)), &mut clicks);
+    let result = components::list(ui, vs.list(memory), view, |ui, i, r, selected, _| {
+        let row = &rows[i];
+        let controls = split(&row.id).and_then(|(id, _)| app.project(id)).filter(|p| !staging || p.staging()).map(|p| ChangeControls {
+            inclusion: app.group_inclusion(row, &members, listing), staging: p.staging(), buttons: staging_buttons, filtered,
+        });
+        draw_working_change_row(ui, list_id, row, i, r, flat, selected, controls, &mut clicks);
     });
     hover_tip(ui, vs, area, row_h, rows, memory, !staging);
 
@@ -161,6 +168,10 @@ fn list(app: &mut App, vs: &mut ViewState, ui: &mut Ui, folder: &Path, listing: 
         if sel != app.group_selection {
             app.pick_in_group(sel);
         }
+    }
+    if let Some((i, stage)) = clicks.stage {
+        let parts = app.group_files_for(&HashSet::from([rows[i].id.clone()]), folder);
+        app.set_staged(parts, stage);
     }
     if let Some(i) = result.drag {
         app.drag_group_rows(&rows[i].id, folder);
@@ -240,6 +251,7 @@ fn list(app: &mut App, vs: &mut ViewState, ui: &mut Ui, folder: &Path, listing: 
 fn row_menu(app: &mut App, folder: &Path, row: &ChangeRow) -> Vec<MenuItem> {
     let mut items = Vec::new();
     let targets = app.group_edit_targets(&row.id, folder);
+    add_staging_items(app, &targets, &mut items);
     let project = split(&row.id).map(|(id, _)| id);
     if let (Some(file), Some(id)) = (row.file(), project) {
         let r = row.id.clone();

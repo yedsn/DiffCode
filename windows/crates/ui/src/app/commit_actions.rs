@@ -132,7 +132,7 @@ impl App {
         }
         let Some(id) = self.selected else { return };
         let p = self.project(id).expect("project");
-        if p.is_committing {
+        if p.is_committing || (p.uses_staging_area && !p.staging()) {
             return;
         }
         if let Some(operation) = p.status.operation {

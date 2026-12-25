@@ -1524,12 +1524,20 @@ fn settings(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn P
                 }
                 let line = Rect::new(body.x, y - t.s(12.0), body.w, t.s(24.0));
                 let note = if app.settings.use_staging_area {
-                    l("Staged and unstaged changes are listed apart; a tick stages, as git add does", "已暂存和未暂存的改动分开列出；勾选即暂存，和 git add 一样")
+                    l("Changes are grouped by stage. Commit uses the staging area.", "变更按暂存状态分组，提交使用暂存区里的内容")
                 } else {
                     l("Ticks pick what to commit; git's staging area is left alone", "勾选决定提交哪些内容，不动 git 的暂存区")
                 };
                 ui.label_with(line, &note, t.font(11.5), t.text3, Align::Right, Overflow::Ellipsis);
                 y += t.s(28.0);
+
+                let r = row(ui, &mut y, &l("Staging controls", "暂存操作样式"));
+                let titles = [l("Checkboxes", "复选框"), l("＋ / − Buttons", "＋ / − 按钮")];
+                let current = usize::from(app.settings.staging_buttons);
+                if let Some(i) = segmented(ui, Id::new("set-staging-buttons"), Rect::new(r.right() - control_w, r.y, control_w, r.h), &titles, current) {
+                    app.settings.staging_buttons = i == 1;
+                    app.settings.save();
+                }
 
                 let r = row(ui, &mut y, &l("Commit and Push", "提交并推送"));
                 let titles = vec![l("Confirm the push", "先确认推送"), l("Push at once", "直接推送")];
@@ -1766,7 +1774,7 @@ fn settings_height(app: &App, ui: &Ui, section: SettingsSection, restart: bool, 
         // The staging area's, Commit and Push's (#62), the automatic fetch's (#51), the author pictures' (#82), the
         // branch double-click's (#131), the proxy's (#66), the AI's (#35), the message format's (#123) and, with a
         // terminal, its shell's (#92) and the notifications' (#134); the file tree double-click's row (#104) has none.
-        SettingsSection::Git => (10 + if app.has_terminal() { 2 } else { 0 }, 8 + if app.has_terminal() { 2 } else { 0 }),
+        SettingsSection::Git => (11 + if app.has_terminal() { 2 } else { 0 }, 8 + if app.has_terminal() { 2 } else { 0 }),
     };
     let rows = rows as f32;
     // General can show both a restart prompt and the version check. Drawing rounds each line's height separately.

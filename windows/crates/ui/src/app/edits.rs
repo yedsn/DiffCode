@@ -9,10 +9,10 @@ use super::file_tree::{TreeMove, TreeRow};
 use super::project::{ProjectId, ProjectTab};
 use super::{ids, App, UndoItem, UndoPart};
 use crate::core::diff::Source;
-use crate::core::git::{ChangeKind, FileChange};
+use crate::core::git::{self, ChangeKind, FileChange};
 use crate::core::lang::l;
 use crate::core::lf;
-use crate::core::submodule;
+use crate::core::{staging, submodule};
 use crate::core::util::file_name;
 use crate::core::working_tree::{self, Failure, HunkResult, Record};
 use crate::icons::Icon;
@@ -33,6 +33,13 @@ fn moves(change: &FileChange) -> bool {
 
 pub fn can_delete(change: &FileChange) -> bool {
     matches!(change.kind, ChangeKind::Untracked | ChangeKind::Added)
+}
+
+fn can_discard_unstaged(change: &FileChange) -> bool {
+    change.worktree_state != ' '
+        && change.kind != ChangeKind::Conflicted
+        && !change.path.ends_with('/')
+        && !(change.is_submodule && change.worktree_state == 'D')
 }
 
 /// What an operation did. `failure` is set when it stopped part of the way: the record covers the part that was done.
@@ -240,6 +247,95 @@ impl App {
     }
 
     // MARK: Rollback
+
+    pub fn can_discard_all(&self, id: ProjectId) -> bool {
+        !self.is_applying_edit && self.project(id).is_some_and(|p| !p.is_refreshing && p.changed_files().iter().any(can_discard_unstaged))
+    }
+
+    /// Discards the repository's unstaged changes regardless of selection, filter or list mode.
+    pub fn discard_all(&mut self, id: ProjectId) {
+        if !self.can_discard_all(id) {
+            return;
+        }
+        let Some(p) = self.project(id) else { return };
+        let head = (p.status.head_oid.clone(), p.status.branch.clone());
+        let (_, unstaged) = git::staging_entries(p.changed_files());
+        let (targets, skipped): (Vec<_>, Vec<_>) = unstaged.into_iter().partition(can_discard_unstaged);
+        self.look_into_submodules(vec![(id, targets)], move |app, mut parts, notes| {
+            let Some((_, targets)) = parts.pop() else { return };
+            let Some(p) = app.project(id) else { return };
+            let name = &p.name;
+            let count = targets.len();
+            let mut message = l(
+                "All unstaged changes listed here will be discarded. Staged changes are kept. Ctrl+Z undoes this operation.",
+                "将放弃当前仓库中列出的所有未暂存更改，已暂存的内容会保留。可以用 Ctrl+Z 撤销。",
+            );
+            if targets.iter().any(|c| c.kind == ChangeKind::Untracked || c.worktree_state == 'A') {
+                message.push(' ');
+                message.push_str(&if app.is_remote(id) {
+                    l("New files are kept for undo until DiffCode closes.", "新增文件会保留到 DiffCode 关闭，期间可以撤销。")
+                } else {
+                    l("New files go to the Recycle Bin.", "新增文件会移到回收站。")
+                });
+            }
+            if !skipped.is_empty() {
+                message.push_str("\n\n");
+                message.push_str(&l(
+                    "Conflicts, missing submodules and nested repositories are kept as they are.",
+                    "冲突文件、缺失的子模块和嵌套仓库会保持原状。",
+                ));
+            }
+            for note in notes {
+                message.push_str("\n\n");
+                message.push_str(&note);
+            }
+            app.ask(
+                DialogRequest::new(
+                    DialogStyle::Destructive,
+                    Icon::Delete,
+                    lf!("Discard changes in {count} files in “{name}”?", "放弃“{name}”中 {count} 个文件的更改？"),
+                    l("Discard All Changes", "放弃所有更改"),
+                )
+                .message(message)
+                .with_files(&targets, 8)
+                .confirm(move |app| app.discard_all_now(id, head, targets)),
+            );
+        });
+    }
+
+    fn discard_all_now(&mut self, id: ProjectId, head: (Option<String>, Option<String>), mut targets: Vec<FileChange>) {
+        if self.is_applying_edit || !self.viewer.save_edits() {
+            return;
+        }
+        let Some(root) = self.project(id).map(|p| p.url.clone()) else { return };
+        let work: Work = Box::new(move || {
+            let _turn = super::staging_actions::index_turn();
+            let data = git::run(&root, ["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"])?;
+            let current = git::parse_status(&data);
+            let (_, unstaged) = git::staging_entries(&current.changes);
+            let unstaged: HashSet<_> = unstaged.into_iter().collect();
+            for change in &mut targets {
+                change.additions = None;
+                change.deletions = None;
+                change.conflict = None;
+            }
+            if (current.head_oid, current.branch) != head || !targets.iter().all(|c| unstaged.contains(c)) {
+                return Err(Failure::new(l(
+                    "The repository changed during confirmation. Review its changes and try again.",
+                    "确认期间仓库状态发生了变化，请检查变更列表后重试。",
+                )));
+            }
+            let (record, failure) = staging::discard_unstaged(&targets, &root)?;
+            let count = record.entries.len() + record.submodules.len();
+            if count == 0 {
+                record.discard();
+                return Err(failure.unwrap_or_else(|| Failure::new(l("There are no changes to discard.", "没有可放弃的更改。"))));
+            }
+            let summary = lf!("Discarded changes in {count} files", "已放弃 {count} 个文件的更改");
+            Ok(Outcome { record, summary, failure })
+        });
+        self.perform(l("Could not discard changes", "放弃更改失败"), String::new(), vec![(id, work)]);
+    }
 
     pub fn rollback(&mut self, changes: Vec<FileChange>, id: ProjectId, confirm: bool) {
         let targets: Vec<FileChange> = changes.into_iter().filter(can_rollback).collect();

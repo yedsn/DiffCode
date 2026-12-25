@@ -252,6 +252,42 @@ pub fn rollback_to_index(changes: &[FileChange], root: &Path) -> Result<(Record,
     Ok((record, failure))
 }
 
+/// Discards the confirmed working-tree changes, keeping staged content and recording one undo.
+pub fn discard_unstaged(changes: &[FileChange], root: &Path) -> Result<(Record, Option<Failure>)> {
+    let (new, tracked): (Vec<FileChange>, Vec<FileChange>) = changes.iter().cloned().partition(|c| {
+        c.kind == ChangeKind::Untracked || (c.index_state == ' ' && c.worktree_state == 'A')
+    });
+    for change in tracked.iter().filter(|c| c.kind == ChangeKind::Deleted) {
+        // Checkout can remove a directory or a file in the way, including ignored content absent from the list.
+        let path = join_repo_path(root, &change.path);
+        let is_dir = |p: &Path| host::info(p).map(|info| info.kind == host::Kind::Directory);
+        if is_dir(&path) == Some(true) || path.ancestors().skip(1).take_while(|p| *p != root).any(|p| is_dir(p) == Some(false)) {
+            let name = &change.path;
+            return Err(Failure::new(lf!(
+                "Another file or folder is in the way of restoring “{name}”. Move it first, then try again.",
+                "恢复“{name}”需要先移开挡住路径的文件或文件夹。"
+            )));
+        }
+    }
+    let (mut record, mut failure) = if tracked.is_empty() { (Record::new(root), None) } else { rollback_to_index(&tracked, root)? };
+    if failure.is_none() && !new.is_empty() {
+        let paths: Vec<String> = new.iter().map(|c| c.path.clone()).collect();
+        let result = working_tree::move_to_trash(&paths, &mut record);
+        match result {
+            Ok(failed) => {
+                let intents: HashSet<&str> = new.iter().filter(|c| c.worktree_state == 'A').map(|c| c.path.as_str()).collect();
+                record.restage_intent = record.entries.iter().filter(|e| intents.contains(e.path.as_str())).map(|e| e.path.clone()).collect();
+                failure = git_paths(&["update-index", "--force-remove"], &record.restage_intent, root, &[]).err();
+                if let Some(path) = failed.first() {
+                    failure.get_or_insert_with(|| Failure::new(lf!("Could not discard “{path}”.", "无法放弃“{path}”的更改。")));
+                }
+            }
+            Err(error) => failure = Some(error),
+        }
+    }
+    Ok((record, failure))
+}
+
 /// Rollback in the staging-area mode: a staged change goes back to HEAD, in the index and on disk; an unstaged one to
 /// what the index has, on disk only. What the index had comes back with the rest when the record is undone.
 pub fn rollback_staging(changes: &[FileChange], root: &Path) -> Result<(Record, Option<Failure>)> {

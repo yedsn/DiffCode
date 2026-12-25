@@ -572,7 +572,11 @@ impl App {
             self.focus_request = Some(ids::commit_message());
             return;
         }
-        let picked: Vec<ProjectId> = self.group_projects(&folder).into_iter().filter(|id| self.project(*id).is_some_and(|p| !p.included_changes().is_empty())).collect();
+        let members = self.group_projects(&folder);
+        if members.iter().filter_map(|id| self.project(*id)).any(|p| p.uses_staging_area && !p.staging()) {
+            return;
+        }
+        let picked: Vec<ProjectId> = members.into_iter().filter(|id| self.project(*id).is_some_and(|p| !p.included_changes().is_empty())).collect();
         if picked.is_empty() {
             self.show_toast(super::staging_actions::nothing_to_commit_hint(self.settings.use_staging_area));
             return;

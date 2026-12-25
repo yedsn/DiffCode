@@ -173,6 +173,8 @@ pub struct Record {
     pub restage_present: Vec<String>,
     /// The old names of renames, staged as deleted again when undoing.
     pub restage_absent: Vec<String>,
+    /// New files marked intent-to-add before they were discarded.
+    pub restage_intent: Vec<String>,
     /// Where this record's copies live.
     pub directory: Option<PathBuf>,
     /// More of them, when one operation was made of two.
@@ -600,11 +602,13 @@ pub fn trash_paths(paths: &[String], root: &Path) -> Result<(Record, Vec<String>
 
 /// Moves `paths` to the Recycle Bin (aside, on another computer), adding an entry to `record` for each that went.
 /// Returns the paths that could not be moved.
-fn move_to_trash(paths: &[String], record: &mut Record) -> Result<Vec<String>> {
+pub(crate) fn move_to_trash(paths: &[String], record: &mut Record) -> Result<Vec<String>> {
     let root = record.root.clone();
     if ssh::is_remote(&root) {
         let directory = make_backup_directory_for(&root)?;
-        record.directory = Some(directory.clone());
+        if let Some(previous) = record.directory.replace(directory.clone()) {
+            record.more_directories.push(previous);
+        }
         let (moved, not_moved) = remote::move_away(paths, &root, &directory)?;
         for (path, place) in paths.iter().zip(moved) {
             if let Some(place) = place {
@@ -874,6 +878,13 @@ pub fn undo(record: &Record) -> (Vec<(String, Option<Stamp>)>, usize) {
         .collect();
     let all: Vec<String> = present.into_iter().chain(absent).collect();
     let _ = git_paths(&["add", "-A"], &all, &record.root, &[]);
+    if !record.restage_intent.is_empty() {
+        let paths: Vec<String> = record.restage_intent.iter().filter(|path| restored.iter().any(|(p, _)| p == *path)).cloned().collect();
+        // add -N leaves entries already in the index alone.
+        if git_paths(&["add", "-N", "-f"], &paths, &record.root, &[]).is_err() {
+            skipped += paths.len();
+        }
+    }
     (restored, skipped)
 }
 

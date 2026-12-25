@@ -50,8 +50,10 @@ impl App {
         let mut staging = Vec::new();
         for (id, files) in parts {
             let Some(p) = self.project_mut(id) else { continue };
-            if p.staging() {
-                staging.push((id, files));
+            if p.uses_staging_area {
+                if p.staging() {
+                    staging.push((id, files));
+                }
             } else {
                 let tracking = p.set_included(included, &files);
                 self.set_tracked(id, included, tracking);
@@ -350,7 +352,7 @@ impl App {
         }
         self.update_commit_ticks();
         self.show_toast(if on {
-            l("Using the staging area: a tick stages, Commit takes what is staged", "使用暂存区：勾选即暂存，提交的是暂存区里的内容")
+            l("Using the staging area · Commit takes what is staged", "已启用暂存区 · 提交使用暂存区里的内容")
         } else {
             l("Not using the staging area: ticks pick what to commit", "不使用暂存区：勾选决定提交哪些内容")
         });
@@ -529,6 +531,128 @@ mod tests {
         app.set_ticked(vec![(1, rest)], false);
         wait(&mut app, &[]);
         assert_eq!(app.projects[0].selected_change_id, row(path));
+    }
+
+    #[test]
+    fn staging_modes_and_actions_keep_the_index_and_worktree_in_sync() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app_with_repo(dir.path());
+        let root = dir.path().join("repo");
+        app.selected = Some(1);
+        git(&root, &["add", "app.txt"]);
+        write(&root, "app.txt", "changed\nextra\n");
+        let output = |args: &[&str]| {
+            let output = Command::new("git").args(args).current_dir(&root).output().unwrap();
+            assert!(output.status.success(), "git {args:?}");
+            String::from_utf8(output.stdout).unwrap()
+        };
+        let index = || output(&["diff", "--cached"]);
+        let wait = |app: &mut App, done: &dyn Fn(&App) -> bool| {
+            for _ in 0..600 {
+                app.tick();
+                app.drain_events();
+                if !app.is_applying_edit && !app.projects[0].is_refreshing && done(app) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            panic!("staging did not settle: {:?}", app.projects[0].changes());
+        };
+        let part = |app: &App, path: &str, stage: Stage| app.projects[0].changes().iter().find(|c| c.path == path && c.stage == Some(stage)).cloned();
+        let before = index();
+        app.set_staging_area(true);
+        wait(&mut app, &|a| part(a, "app.txt", Stage::Staged).is_some() && part(a, "app.txt", Stage::Unstaged).is_some());
+        assert_eq!(index(), before);
+        assert!(Settings::load(&dir.path().join("settings.ini")).use_staging_area);
+
+        let extra = ChangeLine { removed: false, line: 1, text: "extra".into() };
+        let file = part(&app, "app.txt", Stage::Unstaged).unwrap();
+        app.move_staging_lines(1, [extra.clone()].into(), file, false);
+        wait(&mut app, &|a| part(a, "app.txt", Stage::Unstaged).is_none());
+        assert!(index().contains("+extra"));
+        let file = part(&app, "app.txt", Stage::Staged).unwrap();
+        app.move_staging_lines(1, [extra].into(), file, true);
+        wait(&mut app, &|a| part(a, "app.txt", Stage::Unstaged).is_some());
+        assert_eq!(index(), before);
+
+        let plan = part(&app, "docs/plan.md", Stage::Unstaged).unwrap();
+        app.set_staged(vec![(1, vec![plan])], true);
+        wait(&mut app, &|a| part(a, "docs/plan.md", Stage::Staged).is_some());
+        app.undo_edit();
+        wait(&mut app, &|a| part(a, "docs/plan.md", Stage::Staged).is_none());
+        assert_eq!(index(), before);
+
+        app.projects[0].commit_message.set_text("Staging acceptance");
+        app.commit_current(false);
+        wait(&mut app, &|a| !a.projects[0].is_committing && part(a, "app.txt", Stage::Staged).is_none());
+        assert_eq!(output(&["show", "HEAD:app.txt"]).trim(), "changed");
+        assert_eq!(std::fs::read_to_string(root.join("app.txt")).unwrap(), "changed\nextra\n");
+        app.set_staging_area(false);
+        wait(&mut app, &|a| a.projects[0].changes().iter().all(|c| c.stage.is_none()));
+        assert!(app.projects[0].is_included(&change(&app, "app.txt")));
+        assert!(!app.projects[0].is_included(&change(&app, "docs/plan.md")));
+    }
+
+    #[test]
+    fn a_filtered_group_stages_only_matching_files_in_its_repository() {
+        use crate::app::group_changes::{files_for, row_id, rows, Member};
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app_with_repo(dir.path());
+        let root = dir.path().join("repo");
+        let other_root = dir.path().join("other");
+        std::fs::create_dir(&other_root).unwrap();
+        git(&other_root, &["init", "-q"]);
+        write(&other_root, "docs/plan.md", "same name\n");
+        app.projects.push(Project::new(2, other_root.clone()));
+        app.selected = Some(1);
+        app.set_staging_area(true);
+        let wait = |app: &mut App, staged: usize| {
+            for _ in 0..600 {
+                app.tick();
+                app.drain_events();
+                let project = &app.projects[0];
+                if !app.is_applying_edit && !project.is_refreshing && project.staging()
+                    && project.changes().iter().filter(|c| c.is_staged()).count() == staged
+                {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            panic!("expected {staged} staged files, got {:?}", app.projects[0].changes());
+        };
+        wait(&mut app, 0);
+
+        let folded = HashSet::from(["g:unversioned".to_string()]);
+        let unfolded = HashSet::new();
+        let other = [FileChange { stage: Some(Stage::Unstaged), ..FileChange::new("docs/plan.md", None, ChangeKind::Untracked) }];
+        let members = [
+            Member { id: 1, title: "repo".into(), branch: None, changes: app.projects[0].changes(), collapsed: &folded },
+            Member { id: 2, title: "other".into(), branch: None, changes: &other, collapsed: &unfolded },
+        ];
+        let header = row_id(1, "g:unversioned");
+        let visible = rows(&members, false, &unfolded, "plan");
+        assert!(visible.iter().any(|row| row.id == header));
+        assert!(!visible.iter().any(|row| row.id == row_id(1, "f:docs/plan.md")));
+        let parts = files_for(&[header].into(), &members, "plan");
+        assert_eq!(parts.len(), 1);
+        assert_eq!(parts[0].0, 1);
+        assert_eq!(parts[0].1.iter().map(|file| file.path.as_str()).collect::<Vec<_>>(), ["docs/plan.md"]);
+        app.set_staged(parts, true);
+        wait(&mut app, 1);
+        let staged = |dir: &Path| {
+            let output = Command::new("git").current_dir(dir).args(["diff", "--cached", "--name-only"]).output().unwrap();
+            assert!(output.status.success());
+            String::from_utf8(output.stdout).unwrap()
+        };
+        assert_eq!(staged(&root).trim(), "docs/plan.md");
+        assert!(staged(&other_root).is_empty());
+
+        let normal = change(&app, "app.txt");
+        let conflict = FileChange { stage: Some(Stage::Unstaged), ..FileChange::new("docs/spec.md", None, ChangeKind::Conflicted) };
+        app.set_staged(vec![(1, vec![normal, conflict])], true);
+        wait(&mut app, 2);
+        assert_eq!(staged(&root).lines().collect::<Vec<_>>(), ["app.txt", "docs/plan.md"]);
     }
 
     #[test]
