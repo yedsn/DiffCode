@@ -29,7 +29,14 @@
       "cwd": "${workspaceFolder}/windows"
     },
     {
-      "name": "update-local",
+      "name": "mac-build-install",
+      "type": "node-terminal",
+      "request": "launch",
+      "command": "Scripts/build-app.sh --install",
+      "cwd": "${workspaceFolder}"
+    },
+    {
+      "name": "windows-update-local",
       "type": "node-terminal",
       "request": "launch",
       "command": "powershell -NoProfile -ExecutionPolicy Bypass -File installer/update-local.ps1",
