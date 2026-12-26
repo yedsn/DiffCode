@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 
+use super::ai_actions::MessageTarget;
 use super::project::{ProjectId, ProjectTab};
 use super::{ids, App};
 use crate::canvas::Inclusion;
@@ -11,8 +12,86 @@ use crate::core::history_edits;
 use crate::core::lang::l;
 use crate::core::lf;
 use crate::core::remote::RepoOperation;
+use crate::text_field::TextField;
+
+pub(super) enum MessageHistory {
+    Loading,
+    Browsing { draft: TextField, messages: Vec<String>, index: usize },
+}
 
 impl App {
+    pub(crate) fn commit_message_field(&mut self, target: &MessageTarget) -> Option<&mut TextField> {
+        match target {
+            MessageTarget::Project(id) => self.project_mut(*id).map(|p| &mut p.commit_message),
+            MessageTarget::Group(folder) => Some(self.group_message(folder)),
+        }
+    }
+
+    pub(crate) fn finish_commit_message_history(&mut self, target: &MessageTarget) {
+        if matches!(self.commit_message_histories.get(target), Some(MessageHistory::Browsing { .. })) {
+            self.commit_message_histories.remove(target);
+        }
+    }
+
+    /// Called for a plain arrow at the edge of the commit box. A group reads the active repository's history.
+    pub fn step_commit_message(&mut self, target: &MessageTarget, down: bool) -> bool {
+        if matches!(self.commit_message_histories.get(target), Some(MessageHistory::Loading)) {
+            return true;
+        }
+        if let Some(MessageHistory::Browsing { draft, messages, index }) = self.commit_message_histories.remove(target) {
+            let Some(field) = self.commit_message_field(target) else { return false };
+            if field.text == messages[index] {
+                let next = if down { index.checked_sub(1) } else { Some((index + 1).min(messages.len() - 1)) };
+                if let Some(next) = next {
+                    if next != index {
+                        field.set_text(&messages[next]);
+                    }
+                    if !down {
+                        (field.caret, field.anchor) = (0, 0);
+                    }
+                    self.commit_message_histories.insert(target.clone(), MessageHistory::Browsing { draft, messages, index: next });
+                } else {
+                    *field = draft;
+                }
+                return true;
+            }
+        }
+        if down {
+            return false;
+        }
+        let project = match target {
+            MessageTarget::Project(id) => Some(*id),
+            MessageTarget::Group(_) => self.selected,
+        };
+        let Some(p) = project.and_then(|id| self.project(id)) else { return false };
+        let (id, root) = (p.id, p.url.clone());
+        let Some(draft) = self.commit_message_field(target).cloned() else { return false };
+        self.commit_message_histories.insert(target.clone(), MessageHistory::Loading);
+        let target = target.clone();
+        self.jobs.spawn(
+            move || git::recent_commit_messages(&root).unwrap_or_default(),
+            move |app: &mut App, mut messages| {
+                if !matches!(app.commit_message_histories.remove(&target), Some(MessageHistory::Loading))
+                    || app.selected != Some(id) || app.focus != Some(ids::commit_message()) || app.message_target().as_ref() != Some(&target)
+                {
+                    return;
+                }
+                if messages.first() == Some(&draft.text) {
+                    messages.remove(0);
+                }
+                let Some(message) = messages.first() else { return };
+                let Some(field) = app.commit_message_field(&target) else { return };
+                if field.text != draft.text || field.caret != draft.caret || field.anchor != draft.anchor || field.is_composing() {
+                    return;
+                }
+                field.set_text(message);
+                (field.caret, field.anchor) = (0, 0);
+                app.commit_message_histories.insert(target, MessageHistory::Browsing { draft, messages, index: 0 });
+            },
+        );
+        true
+    }
+
     /// Ctrl+K, the IDE's Commit: puts the keyboard in the commit message. In a terminal it clears the screen instead.
     pub fn commit_shortcut(&mut self) {
         if self.terminal_has_focus() {

@@ -1668,6 +1668,14 @@ pub fn commit_body(hash: &str, dir: &Path) -> String {
     run_string(dir, ["log", "-1", "--format=%B", hash]).map(|s| s.trim().to_string()).unwrap_or_default()
 }
 
+/// Recent commit messages of the current branch, including their bodies.
+pub fn recent_commit_messages(dir: &Path) -> Result<Vec<String>> {
+    let output = run_string(dir, ["log", "-50", "-z", "--format=%B"])?;
+    let mut seen = HashSet::new();
+    Ok(output.split('\0').map(str::trim_end).filter(|s| !s.trim().is_empty() && seen.insert(*s))
+        .map(|s| s.replace("\r\n", "\n")).collect())
+}
+
 /// A message's first line, which a commit's card shows as its title, and the rest without the blank lines it starts
 /// with (#55). Not git's subject (`%s`): that is the whole first paragraph, so a message whose list starts on the line
 /// after its title would have its list in the title (#129).

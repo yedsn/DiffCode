@@ -22,7 +22,7 @@ use crate::icons::Icon;
 use crate::terminal::{Shell, ShellKind};
 
 /// Which commit box a message is for.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum MessageTarget {
     Project(ProjectId),
     /// A group's, by its folder.
@@ -101,7 +101,7 @@ fn ask_service(
 
 impl App {
     /// The box the commit message goes in right now: the group's when a group's changes are in view.
-    fn message_target(&self) -> Option<MessageTarget> {
+    pub(super) fn message_target(&self) -> Option<MessageTarget> {
         if let Some(folder) = self.group_in_view() {
             return Some(MessageTarget::Group(folder));
         }

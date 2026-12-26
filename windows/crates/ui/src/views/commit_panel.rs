@@ -11,6 +11,7 @@ use crate::core::lf;
 use crate::core::remote::RepoOperation;
 use crate::geom::{Color, Point, Rect};
 use crate::icons::Icon;
+use crate::input::Key;
 use crate::paint::{Overflow, Weight};
 use crate::platform::Platform;
 use crate::text_field::FieldOutcome;
@@ -176,25 +177,12 @@ pub fn commit_panel(app: &mut App, _vs: &mut ViewState, ui: &mut Ui, platform: &
     }
     let buttons = Rect::new(b.x + t.s(6.0), b.bottom() - t.s(6.0) - t.s(24.0), b.w - t.s(12.0), t.s(24.0));
     let text_rect = Rect::new(b.x + t.s(4.0) + t.s(6.0), b.y + t.s(5.0) + t.s(2.0), b.w - t.s(20.0), buttons.y - t.s(4.0) - b.y - t.s(7.0));
-    let text_rect = above_generation(ui, app, &MessageTarget::Project(id), text_rect);
-    if let Some(p) = app.project_mut(id) {
-        if !p.commit_message.multiline {
-            p.commit_message.multiline = true;
-        }
-        let outcome = components::field_input(ui, platform, ids::commit_message(), &mut p.commit_message);
-        let r = ui.interact(ids::commit_message(), text_rect);
-        if r.pressed {
-            ui.focus(ids::commit_message());
-        }
-        if r.hovered {
-            ui.set_cursor(crate::paint::CursorIcon::Text);
-        }
-        p.commit_message.draw_text(ui, ids::commit_message(), text_rect, &l("Commit message", "提交说明"), t.font(12.5), editing, &r);
-        match outcome {
-            FieldOutcome::Submit => app.commit_as_usual(),
-            FieldOutcome::Cancel => app.focus_list(),
-            _ => {}
-        }
+    let target = MessageTarget::Project(id);
+    let text_rect = above_generation(ui, app, &target, text_rect);
+    match message_field(app, ui, platform, &target, text_rect, &l("Commit message", "提交说明")) {
+        FieldOutcome::Submit => app.commit_as_usual(),
+        FieldOutcome::Cancel => app.focus_list(),
+        _ => {}
     }
 
     let merging = s.operation == Some(RepoOperation::Merge);
@@ -379,6 +367,35 @@ pub fn commit_panel(app: &mut App, _vs: &mut ViewState, ui: &mut Ui, platform: &
         app.settings.save();
     }
     app.settings.commit_box_height = h;
+}
+
+pub(super) fn message_field(
+    app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, target: &MessageTarget, rect: Rect, placeholder: &str,
+) -> FieldOutcome {
+    let id = ids::commit_message();
+    let editing = ui.has_focus(id);
+    let arrow = match ui.key() {
+        Some((key @ (Key::Up | Key::Down), mods)) if editing && mods.none() => Some(key == Key::Down),
+        _ => None,
+    };
+    if let Some(down) = arrow {
+        if app.commit_message_field(target).is_some_and(|field| field.at_vertical_edge(down)) && app.step_commit_message(target, down) {
+            ui.consume();
+            ui.request_repaint();
+        }
+    }
+    let Some(field) = app.commit_message_field(target) else { return FieldOutcome::Ignored };
+    field.multiline = true;
+    let outcome = components::field_input(ui, platform, id, field);
+    let r = ui.interact(id, rect);
+    if r.hovered {
+        ui.set_cursor(crate::paint::CursorIcon::Text);
+    }
+    field.draw_text(ui, id, rect, placeholder, ui.theme.font(12.5), editing, &r);
+    if outcome == FieldOutcome::Changed {
+        app.finish_commit_message_history(target);
+    }
+    outcome
 }
 
 /// What the button is called: it always says whether a push comes after the commit (#121).

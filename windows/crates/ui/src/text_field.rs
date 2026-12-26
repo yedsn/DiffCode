@@ -96,6 +96,7 @@ impl TextField {
         self.caret = self.text.len();
         self.anchor = self.caret;
         self.preedit = None;
+        self.layout = None;
         self.undo.clear();
         self.redo.clear();
     }
@@ -111,6 +112,23 @@ impl TextField {
 
     pub fn is_composing(&self) -> bool {
         self.preedit.is_some()
+    }
+
+    /// Whether a vertical arrow can leave the field without moving between its lines.
+    pub fn at_vertical_edge(&self, down: bool) -> bool {
+        if self.is_composing() || !self.selection().is_empty() {
+            return false;
+        }
+        let edge = if down { self.text.len() } else { 0 };
+        if self.caret == edge {
+            return true;
+        }
+        let rest = if down { &self.text[self.caret..] } else { &self.text[..self.caret] };
+        !rest.contains('\n')
+            && self.layout.as_ref().is_none_or(|layout| {
+                layout.line_count() <= self.text.bytes().filter(|b| *b == b'\n').count() + 1
+                    || (layout.caret(self.caret).top - layout.caret(edge).top).abs() < 0.5
+            })
     }
 
     /// Where the byte offset `at` of `text` is in what is shown: for a secret, a dot for each character.

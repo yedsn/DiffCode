@@ -2398,6 +2398,86 @@ mod tests {
     }
 
     #[test]
+    fn commit_message_arrows_recall_history_and_restore_the_draft() {
+        use super::*;
+        use diffcode_ui::app::{ids, settings::Settings, App};
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git").current_dir(root)
+                .args(["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"])
+                .args(args).output().unwrap();
+            assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+        };
+        git(&["init", "-q"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "Earlier message"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "Latest message", "-m", "More detail"]);
+        std::fs::write(root.join("work.txt"), "work").unwrap();
+        let latest = "Latest message\n\nMore detail";
+        assert_eq!(diffcode_core::git::recent_commit_messages(root).unwrap(), [latest, "Earlier message"]);
+
+        let hwnd = HWND::default();
+        let backend = Rc::new(DxBackend::new().expect("DirectWrite"));
+        let mut painter = DxPainter::new(backend.clone(), hwnd);
+        let mut platform = WinPlatform {
+            hwnd,
+            backend: backend.clone(),
+            quit: false,
+            clipboard: WinClipboard { hwnd },
+            wake: Arc::new(AtomicBool::new(false)),
+            pending_drag: None,
+            pending_command: None,
+            notes: notify::Notes::new(hwnd),
+        };
+        let mut app = App::new(Settings::load(&root.join(".git/settings.ini")));
+        app.settings.projects.push(root.to_path_buf());
+        app.settings.check_updates = false;
+        let mut state = UiState::default();
+        let mut frame = |app: &mut App, event: Option<Event>| {
+            if let Some(event) = &event {
+                state.observe(event);
+            }
+            let theme = app.theme(false);
+            let mut ui = Ui::begin(&mut state, &mut painter, &*backend, &theme, event, Size::new(1100.0, 700.0));
+            app.frame(&mut ui, &mut platform);
+            ui.finish();
+        };
+        frame(&mut app, None);
+        let wait = |app: &mut App, frame: &mut dyn FnMut(&mut App, Option<Event>), done: &dyn Fn(&App) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while !done(app) {
+                assert!(Instant::now() < deadline, "focus {:?}, field {:?}", app.focus, app.current_project().map(|p| &p.commit_message));
+                frame(app, None);
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        wait(&mut app, &mut frame, &|a| a.current_project().is_some_and(|p| p.has_loaded && !p.changes().is_empty()));
+        let draft = "草稿\n待补充";
+        app.current_project_mut().unwrap().commit_message.set_text(draft);
+        app.focus_request = Some(ids::commit_message());
+        frame(&mut app, None);
+        let key = |key| Some(Event::Key { key, mods: Modifiers::NONE, repeat: false });
+        let message_is = |a: &App, text| a.current_project().unwrap().commit_message.text == text;
+        frame(&mut app, key(Key::Up));
+        assert!(message_is(&app, draft));
+        let caret = app.current_project().unwrap().commit_message.caret;
+        assert!(caret <= "草稿".len());
+        assert!(app.current_project().unwrap().commit_message.at_vertical_edge(false), "caret {caret}");
+        assert_eq!(app.focus, Some(ids::commit_message()));
+        frame(&mut app, key(Key::Up));
+        wait(&mut app, &mut frame, &|a| message_is(a, latest));
+        frame(&mut app, key(Key::Up));
+        assert!(message_is(&app, "Earlier message"));
+        frame(&mut app, key(Key::Down));
+        assert!(message_is(&app, latest));
+        frame(&mut app, key(Key::Down));
+        assert!(message_is(&app, draft));
+        assert_eq!(app.current_project().unwrap().commit_message.caret, caret);
+    }
+
+    #[test]
     fn staging_controls_act_on_the_clicked_file_or_group() {
         use super::*;
         use diffcode_ui::app::settings::Settings;

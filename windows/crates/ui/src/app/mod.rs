@@ -334,6 +334,7 @@ pub struct App {
     pub group_filter: crate::text_field::TextField,
     /// The message under each group's list, by its folder's key.
     pub group_messages: HashMap<String, crate::text_field::TextField>,
+    commit_message_histories: HashMap<ai_actions::MessageTarget, commit_actions::MessageHistory>,
     pub is_group_committing: bool,
     /// The AI writing commit messages (#35), while it runs: one for every box that asked (#161).
     pub message_generations: Vec<ai_actions::MessageGeneration>,
@@ -513,6 +514,7 @@ impl App {
             group_folded: HashSet::new(),
             group_filter: Default::default(),
             group_messages: HashMap::new(),
+            commit_message_histories: HashMap::new(),
             is_group_committing: false,
             message_generations: Vec::new(),
             waiting_questions: VecDeque::new(),
@@ -1282,6 +1284,7 @@ impl App {
         }
         self.remove_terminals_for(id);
         self.stop_generating_message(&ai_actions::MessageTarget::Project(id));
+        self.commit_message_histories.remove(&ai_actions::MessageTarget::Project(id));
         // Its name in DiffCode goes with it (#127); a window of one folder's repositories leaves the user's names alone.
         if let Some(url) = self.project(id).map(|p| p.url.clone()).filter(|_| self.single.is_none()) {
             self.settings.project_names.remove(&project_tree::key(&url));
@@ -1722,7 +1725,9 @@ impl App {
     /// The repositories stay, each on its own in the list; only the group goes.
     pub fn ungroup(&mut self, folder: PathBuf) {
         let key = project_tree::key(&folder);
-        self.stop_generating_message(&ai_actions::MessageTarget::Group(folder));
+        let target = ai_actions::MessageTarget::Group(folder);
+        self.stop_generating_message(&target);
+        self.commit_message_histories.remove(&target);
         let active = self.selected_group.as_ref().is_some_and(|g| project_tree::key(g) == key);
         if active {
             self.selected_group = None;

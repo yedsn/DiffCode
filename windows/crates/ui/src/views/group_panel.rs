@@ -426,20 +426,7 @@ fn commit_panel(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, folder:
     let text_rect = Rect::new(b.x + t.s(10.0), b.y + t.s(7.0), b.w - t.s(20.0), buttons.y - t.s(4.0) - b.y - t.s(7.0));
     let target = crate::app::ai_actions::MessageTarget::Group(folder.to_path_buf());
     let text_rect = super::commit_panel::above_generation(ui, app, &target, text_rect);
-    let field = app.group_message(folder);
-    if !field.multiline {
-        field.multiline = true;
-    }
-    let outcome = components::field_input(ui, platform, ids::commit_message(), field);
-    let r = ui.interact(ids::commit_message(), text_rect);
-    if r.pressed {
-        ui.focus(ids::commit_message());
-    }
-    if r.hovered {
-        ui.set_cursor(crate::paint::CursorIcon::Text);
-    }
-    field.draw_text(ui, ids::commit_message(), text_rect, &l("Commit message, for every repository", "提交说明，各仓库共用"), t.font(12.5), editing, &r);
-    match outcome {
+    match super::commit_panel::message_field(app, ui, platform, &target, text_rect, &l("Commit message, for every repository", "提交说明，各仓库共用")) {
         FieldOutcome::Submit => app.commit_group(),
         FieldOutcome::Cancel => app.focus_list(),
         _ => {}
