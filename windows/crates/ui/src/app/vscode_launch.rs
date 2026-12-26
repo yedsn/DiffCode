@@ -200,7 +200,7 @@ fn command(entry: &Json, root: &Path, expansion_root: &Path) -> Result<Command, 
 
 pub(super) fn check_directory(directory: &Path) -> Result<(), String> {
     if let Some(at) = crate::core::ssh::location(directory) {
-        let command = format!("test -d -- {}", crate::core::ssh::quote(&at.path));
+        let command = format!("test -d {}", crate::core::ssh::quote(&at.path));
         let reply = crate::core::ssh::run(&at.target, &command, None).map_err(|error| error.message())?;
         if reply.status == 0 {
             return Ok(());
