@@ -51,8 +51,8 @@ impl App {
         let Some(root) = self.project(id).map(|project| project.url.clone()) else {
             return;
         };
-        if crate::core::ssh::is_remote(&root) || crate::core::wsl::location(&root).is_some() {
-            self.vscode_launch.result = Some(Err(l("Select a local Windows repository", "请选择本机 Windows 仓库")));
+        if crate::core::wsl::location(&root).is_some() {
+            self.vscode_launch.result = Some(Err(l("Select a Windows or SSH repository", "请选择 Windows 或 SSH 仓库")));
             return;
         }
         let revision = self.vscode_launch.revision;
@@ -91,17 +91,33 @@ pub(crate) struct Command {
 }
 
 pub(crate) fn read(root: &Path) -> Result<Vec<Configuration>, String> {
-    let text = std::fs::read_to_string(root.join(".vscode/launch.json")).map_err(|error| {
-        if error.kind() == std::io::ErrorKind::NotFound {
-            l("No .vscode/launch.json in this repository", "此仓库没有 .vscode/launch.json")
-        } else {
-            lf!("Could not read launch.json: {error}", "无法读取 launch.json：{error}")
+    let (text, expansion_root) = if let Some(at) = crate::core::ssh::location(root) {
+        let path = format!("{}/.vscode/launch.json", at.path.trim_end_matches('/'));
+        let command = format!("cat -- {}", crate::core::ssh::quote(&path));
+        let reply = crate::core::ssh::run(&at.target, &command, None).map_err(|error| error.message())?;
+        if reply.status != 0 {
+            let error = reply.error_text();
+            return Err(if error.is_empty() {
+                l("No .vscode/launch.json in this repository", "此仓库没有 .vscode/launch.json")
+            } else {
+                lf!("Could not read launch.json: {error}", "无法读取 launch.json：{error}")
+            });
         }
-    })?;
-    parse(&text, root)
+        (reply.output_text(), PathBuf::from(at.path))
+    } else {
+        let text = std::fs::read_to_string(root.join(".vscode/launch.json")).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                l("No .vscode/launch.json in this repository", "此仓库没有 .vscode/launch.json")
+            } else {
+                lf!("Could not read launch.json: {error}", "无法读取 launch.json：{error}")
+            }
+        })?;
+        (text, root.to_path_buf())
+    };
+    parse(&text, root, &expansion_root)
 }
 
-fn parse(text: &str, root: &Path) -> Result<Vec<Configuration>, String> {
+fn parse(text: &str, root: &Path, expansion_root: &Path) -> Result<Vec<Configuration>, String> {
     let json = Json::parse_document(text)?;
     let Some(Json::Array(configurations)) = json.get("configurations") else {
         return Err(l("launch.json needs a configurations array", "launch.json 需要 configurations 数组"));
@@ -123,17 +139,18 @@ fn parse(text: &str, root: &Path) -> Result<Vec<Configuration>, String> {
             Configuration {
                 name: name.map(str::to_owned).unwrap_or_else(|| lf!("Configuration {number}", "配置 {number}")),
                 occurrence,
-                command: command(entry, root),
+                command: command(entry, root, expansion_root),
             }
         })
         .collect())
 }
 
+
 fn field<'a>(entry: &'a Json, key: &str) -> Option<&'a str> {
     entry.get(key).and_then(Json::as_str).map(str::trim).filter(|value| !value.is_empty())
 }
 
-fn command(entry: &Json, root: &Path) -> Result<Command, String> {
+fn command(entry: &Json, root: &Path, expansion_root: &Path) -> Result<Command, String> {
     if field(entry, "name").is_none() {
         return Err(l("A configuration needs a name", "配置缺少名称"));
     }
@@ -158,14 +175,23 @@ fn command(entry: &Json, root: &Path) -> Result<Command, String> {
         }
     }
     let line = field(entry, "command").ok_or_else(|| l("A configuration needs a command", "配置缺少命令"))?;
-    let line = expand(line, root).map_err(|variable| lf!("Unsupported command variable {variable}", "命令中有不支持的变量 {variable}"))?;
+    let line = expand(line, expansion_root).map_err(|variable| lf!("Unsupported command variable {variable}", "命令中有不支持的变量 {variable}"))?;
     let directory = match entry.get("cwd") {
         None => root.to_path_buf(),
         Some(_) => {
             let cwd = field(entry, "cwd").ok_or_else(|| l("The working directory must be a path", "工作目录必须是路径"))?;
-            let cwd = expand(cwd, root)
+            let cwd = expand(cwd, expansion_root)
                 .map_err(|variable| lf!("Unsupported working directory variable {variable}", "工作目录中有不支持的变量 {variable}"))?;
-            root.join(cwd)
+            if let Some(at) = crate::core::ssh::location(root) {
+                let path = if cwd.starts_with('/') {
+                    cwd
+                } else {
+                    format!("{}/{}", at.path.trim_end_matches('/'), cwd)
+                };
+                at.sibling(&path)
+            } else {
+                root.join(cwd)
+            }
         }
     };
     check_directory(&directory)?;
@@ -173,6 +199,15 @@ fn command(entry: &Json, root: &Path) -> Result<Command, String> {
 }
 
 pub(super) fn check_directory(directory: &Path) -> Result<(), String> {
+    if let Some(at) = crate::core::ssh::location(directory) {
+        let command = format!("test -d -- {}", crate::core::ssh::quote(&at.path));
+        let reply = crate::core::ssh::run(&at.target, &command, None).map_err(|error| error.message())?;
+        if reply.status == 0 {
+            return Ok(());
+        }
+        let path = crate::core::ssh::display(directory);
+        return Err(lf!("Working directory is unavailable: {path}", "工作目录不可用：{path}"));
+    }
     if directory.is_dir() {
         Ok(())
     } else {
@@ -316,8 +351,8 @@ mod tests {
         );
         assert_eq!(rows[0].command.as_ref().unwrap().line, "echo https://example.test");
         assert!(rows[1].command.is_err() && rows[2].command.is_ok() && rows[3].command.is_err());
-        assert!(parse(r#"{"configurations":[]}"#, root).unwrap().is_empty());
-        assert!(parse(r#"{"configurations":{}}"#, root).is_err());
+        assert!(parse(r#"{"configurations":[]}"#, root, root).unwrap().is_empty());
+        assert!(parse(r#"{"configurations":{}}"#, root, root).is_err());
     }
 
     #[test]
@@ -335,7 +370,7 @@ mod tests {
                 ("command".into(), Json::String(r#"echo "${workspaceFolder}""#.into())),
             ];
             fields.extend(cwd.map(|path| ("cwd".into(), Json::String(path.into()))));
-            command(&Json::Object(fields), &root)
+            command(&Json::Object(fields), &root, &root)
         };
         let from_root = load(None).unwrap();
         assert_eq!(from_root.directory, root);
