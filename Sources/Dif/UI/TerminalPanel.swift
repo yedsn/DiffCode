@@ -29,9 +29,9 @@ struct TerminalPanel: View {
             }
             GeometryReader { proxy in
                 HStack(spacing: 0) {
-                    // The list of tabs only while it says more than the sidebar does (#76).
-                    if manager.listShown(sidebarVisible: store.sidebarVisible) {
-                        TerminalTabList(shownID: shownTab?.id, compact: proxy.size.width < UI.s(Self.compactBelow), scrolls: still == nil)
+                    if manager.isMaximized || !store.sidebarVisible || !manager.tabs.isEmpty {
+                        TerminalTabList(project: project, shown: shownTab,
+                                        compact: proxy.size.width < UI.s(Self.compactBelow), scrolls: still == nil)
                         Rectangle().fill(Color.difHairline).frame(width: 1)
                     }
                     VStack(spacing: 0) {
@@ -245,17 +245,21 @@ private struct TerminalCloseButton: View {
     }
 }
 
-/// Every tab, of every project, in the sidebar's order: the project's icon and name, what the tab is running.
+/// The current project's tabs, with a menu to jump to another project's terminal.
 private struct TerminalTabList: View {
-    let shownID: UUID?
+    let project: Project
+    let shown: TerminalTab?
     /// Only the icons, in a narrow panel.
     var compact: Bool
     /// A scroll view is an AppKit view, which does not move in step with the rest: the moving picture goes without.
     var scrolls = true
     @Environment(AppStore.self) private var store
 
+    private var owner: UUID? { shown == nil ? project.id : shown?.projectID }
+
     var body: some View {
-        Group {
+        VStack(spacing: 0) {
+            projectMenu
             if scrolls {
                 ScrollView(.vertical) { rows }
                     .scrollIndicators(.never)
@@ -268,11 +272,37 @@ private struct TerminalTabList: View {
         .background(Color.difPanel)
     }
 
+    private var projectMenu: some View {
+        let manager = store.terminals
+        let name = owner.flatMap(store.project)?.name ?? L("Home", "主目录")
+        let count = manager.sessions.filter { $0.projectID == owner }.count
+        return Menu {
+            ForEach(store.projectsAsListed) { choice in
+                let sessions = manager.sessions(for: choice).count
+                let label = choice.isRemote ? "\(choice.name) · \(choice.url.displayPath)" : choice.name
+                Button("\(label) (\(sessions))") { manager.selectTerminalProject(choice) }
+                    .disabled(manager.isMaximized && sessions == 0)
+            }
+            if let home = manager.tabs.last(where: { $0.projectID == nil }) {
+                Button(L("Home", "主目录")) { manager.select(home) }
+            }
+        } label: {
+            if compact {
+                Image(systemName: "terminal").help("\(name) (\(count))")
+            } else {
+                Text("\(name) (\(count))").lineLimit(1)
+            }
+        }
+        .controlSize(.small)
+        .padding(.horizontal, 5)
+        .padding(.top, 5)
+    }
+
     private var rows: some View {
         VStack(spacing: 2) {
-            ForEach(store.terminals.tabs) { tab in
+            ForEach(store.terminals.tabs.filter { $0.projectID == owner }) { tab in
                 if let session = store.terminals.session(tab.active) {
-                    TerminalTabRow(tab: tab, session: session, isShown: tab.id == shownID, compact: compact)
+                    TerminalTabRow(tab: tab, session: session, isShown: tab.id == shown?.id, compact: compact)
                 }
             }
         }

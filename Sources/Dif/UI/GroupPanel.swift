@@ -24,7 +24,10 @@ struct GroupPanel: View {
                     if total > 8 || !store.groupFilter.isEmpty {
                         FilterField(text: $store.groupFilter, placeholder: L("Filter files", "筛选文件"))
                     }
-                    if total == 0 {
+                    if members.isEmpty {
+                        EmptyListState(symbol: "folder", title: L("No repositories in this group", "这个分组还没有仓库"),
+                                       detail: L("Use Add Repository in the group’s menu.", "可通过分组菜单中的“添加仓库”加入项目。"))
+                    } else if total == 0 {
                         if members.allSatisfy(\.hasLoaded) {
                             EmptyListState(symbol: "checkmark.seal", title: L("Every repository is clean", "所有仓库都很干净"),
                                            detail: members.count == 1 ? L("1 repository in this group", "这个分组里有 1 个仓库")
@@ -62,12 +65,25 @@ struct GroupPanel: View {
                             menu: { row in rowMenu(row) },
                             dragURLs: { row in
                                 store.groupEditTargets(for: row, in: folder).flatMap { $0.project.existingURLs($0.files) }
-                            }) { row, _, _ in
+                            }) { row, selected, _ in
             ChangeRowView(row: row, showDirectory: store.settings.flatList, inclusion: store.groupInclusion(row, members: members, listing),
-                          staging: store.settings.useStagingArea, onToggleInclusion: { store.toggleGroupInclusion(store.groupFiles(for: [row.id], in: folder)) }) {
+                          staging: store.settings.useStagingArea, stagingButtons: store.settings.stagingButtons, selected: selected,
+                          onToggleInclusion: { store.toggleGroupInclusion(store.groupFiles(for: [row.id], in: folder)) },
+                          onStage: { store.setStaged($0, store.groupFiles(for: [row.id], in: folder)) },
+                          onDiscard: discardAction(row)) {
                 store.toggleGroupRow(row)
             }
         }
+    }
+
+    private func discardAction(_ row: ChangeRow) -> (() -> Void)? {
+        if let file = row.file, let id = GroupChangeTree.split(row.id)?.project, let project = store.project(id) {
+            guard WorkingTree.canDiscardUnstaged(file) else { return nil }
+            return { store.discardUnstaged([file], in: project) }
+        }
+        guard let part = store.groupFiles(for: [row.id], in: folder).first,
+              part.files.contains(where: WorkingTree.canDiscardUnstaged) else { return nil }
+        return { store.discardUnstaged(part.files, in: part.project) }
     }
 
     /// The top row, level with the window's title bar, as a repository's own list has it: the list's name and
@@ -75,13 +91,14 @@ struct GroupPanel: View {
     private func tabs(total: Int) -> some View {
         HStack(spacing: 4) {
             TabButton(title: L("Changes", "变更"), count: total, shortcut: store.shortcutLabel("view.changes"), isSelected: true) { store.focusList() }
-            Text((folder as NSString).lastPathComponent)
+            Text(store.projectGroupName(folder))
                 .font(.ui(size: 11.5))
                 .foregroundStyle(Color.difText3)
                 .lineLimit(1)
                 .truncationMode(.middle)
-                .help(folder)
+                .help(AppStore.isManualGroup(folder) ? store.projectGroupName(folder) : folder)
             Spacer(minLength: 0)
+            StagingModeButton()
             let targets = store.groupSelectedFiles().map { ($0.project, $0.files.filter(AppStore.canRollback)) }.filter { !$0.1.isEmpty }
             IconButton(symbol: "arrow.uturn.backward", help: store.tip(L("Rollback…", "回滚…"), "git.rollback"), size: 11.5) {
                 store.rollbackInGroup(store.groupSelectedFiles())
@@ -144,6 +161,16 @@ struct GroupPanel: View {
         let rollback = targets.map { ($0.project, $0.files.filter(AppStore.canRollback)) }.filter { !$0.1.isEmpty }
         let delete = targets.map { ($0.project, $0.files.filter(AppStore.canDelete)) }.filter { !$0.1.isEmpty }
         let target = GroupChangeTree.split(row.id).flatMap { store.project($0.project) }
+        if store.settings.useStagingArea {
+            let files = targets.flatMap(\.files)
+            for stage in [true, false] where files.contains(where: { $0.stage == (stage ? .unstaged : .staged) && $0.kind != .conflicted }) {
+                menu.addItem(ClosureMenuItem(stage ? L("Stage", "暂存") : L("Unstage", "取消暂存")) { store.setStaged(stage, targets) })
+            }
+        }
+        if let target, let files = targets.first(where: { $0.project.id == target.id })?.files,
+           files.contains(where: WorkingTree.canDiscardUnstaged) {
+            menu.addItem(ClosureMenuItem(L("Discard Unstaged Changes…", "放弃未暂存的更改…")) { store.discardUnstaged(files, in: target) })
+        }
         if let file = row.file, let project = target {
             menu.addItem(ClosureMenuItem(L("Show Diff", "查看差异")) {
                 store.pickInGroup(row.id)
@@ -218,6 +245,7 @@ struct GroupCommitPanel: View {
     var body: some View {
         @Bindable var settings = store.settings
         let picked = members.map(\.commitTotals).filter { $0.files > 0 }
+        let unstaged = members.filter { $0.commitsUnstaged(amend: false) }.reduce(0) { $0 + $1.commitTotals.files }
         let included = picked.reduce(0) { $0 + $1.files }
         let total = members.reduce(0) { $0 + $1.changes.count }
         let partial = picked.reduce(0) { $0 + $1.partial }
@@ -230,7 +258,7 @@ struct GroupCommitPanel: View {
             HorizontalResizeHandle(height: $settings.commitBoxHeight, range: Settings.commitBoxRange.lowerBound...ceiling, onEnd: { settings.save() })
             VStack(alignment: .leading, spacing: 7) {
                 HStack(spacing: 8) {
-                    Text(summary(included: included, total: total, repositories: picked.count, partial: partial))
+                    Text(summary(included: included, total: total, repositories: picked.count, partial: partial, unstaged: unstaged))
                         .font(.ui(size: 11))
                         .foregroundStyle(Color.difText3)
                         .lineLimit(1)
@@ -244,7 +272,8 @@ struct GroupCommitPanel: View {
                                         requestedAt: store.commitFocusRequestedAt,
                                         onSubmit: { store.commitGroup() },
                                         onCancel: { store.focusList() },
-                                        onFocusChange: { editing = $0 })
+                                        onFocusChange: { editing = $0 },
+                                        historyRoot: store.currentProject?.url)
                         .padding(.horizontal, 4)
                         .padding(.top, 5)
                         .frame(maxHeight: .infinity)
@@ -271,7 +300,7 @@ struct GroupCommitPanel: View {
                         }
                         .buttonStyle(.plain)
                         .disabled(!canCommit)
-                        .help(help(included: included, message: message.wrappedValue))
+                        .help(help(included: included, message: message.wrappedValue, unstaged: unstaged))
                     }
                     .padding(.horizontal, 6)
                     .padding(.top, 4)
@@ -292,8 +321,10 @@ struct GroupCommitPanel: View {
         }
     }
 
-    private func summary(included: Int, total: Int, repositories: Int, partial: Int) -> String {
-        var text = store.settings.useStagingArea
+    private func summary(included: Int, total: Int, repositories: Int, partial: Int, unstaged: Int) -> String {
+        var text = unstaged > 0 ? L("\(included - unstaged) staged and \(unstaged) working-tree files to commit",
+                                   "将提交 \(included - unstaged) 个暂存文件及 \(unstaged) 个工作区文件")
+            : store.settings.useStagingArea
             ? L("\(included) staged files to commit", "已暂存 \(included) 个文件，将提交")
             : L("\(included) of \(total) files to commit", "将提交 \(included) / \(total) 个文件")
         if repositories > 1 { text += L(" · \(repositories) repositories", " · \(repositories) 个仓库") }
@@ -301,10 +332,12 @@ struct GroupCommitPanel: View {
         return text
     }
 
-    private func help(included: Int, message: String) -> String {
+    private func help(included: Int, message: String, unstaged: Int) -> String {
         let staging = store.settings.useStagingArea
         if included == 0 { return store.nothingToCommitHint(staging: staging) }
         if message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return L("Write a commit message first", "先写提交说明") }
+        if unstaged > 0 { return L("Commit staged changes, or working-tree changes where the staging area is empty (⌘↩)",
+                                   "提交暂存内容，暂存区为空的仓库则提交工作区改动 (⌘↩)") }
         return staging ? L("Commit what is staged, in each repository (⌘↩)", "在各个仓库里提交暂存区里的内容 (⌘↩)")
                        : L("Commit the ticked files, in each repository they are in (⌘↩)", "在各自的仓库里提交勾选的文件 (⌘↩)")
     }

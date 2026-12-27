@@ -32,8 +32,15 @@
       "name": "mac-build-install",
       "type": "node-terminal",
       "request": "launch",
-      "command": "Scripts/build-app.sh --install",
+      "command": "env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.version GIT_CONFIG_VALUE_0=HTTP/1.1 DIF_BIN_DIR=\"$HOME/.local/bin\" Scripts/build-app.sh --install",
       "cwd": "${workspaceFolder}"
+    },
+    {
+      "name": "linux-build-install",
+      "type": "node-terminal",
+      "request": "launch",
+      "command": "sh installer/linux/build-local.sh",
+      "cwd": "${workspaceFolder}/windows"
     },
     {
       "name": "windows-update-local",

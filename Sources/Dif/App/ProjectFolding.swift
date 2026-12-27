@@ -20,16 +20,17 @@ extension AppStore {
     var foldableProjectKeys: Set<String> {
         let found = isSearchingProjects ? projectMatches(projectSearchQuery) : nil
         let lines = found.map { projectLines(matching: $0, collapsed: []) }
-            ?? ProjectTree.lines(rows: ProjectTree.rows(paths: projects.map(\.key), owners: projectOwners),
-                                 paths: projects.map(\.key), groups: projectGroups)
+            ?? projectLines(from: ProjectTree.rows(paths: projects.map(\.key), owners: projectOwners))
         return ProjectTree.foldableKeys(lines, paths: projects.map(\.key), groups: projectGroups)
     }
 
     /// Whether anything in the list can fold, searched for or not: then its header has Expand All and Collapse All.
     var hasFoldingProjects: Bool {
         projectLines.contains { line in
-            if case .project(let row) = line { return row.hasChildren }
-            return true
+            switch line {
+            case .project(let row): return row.hasChildren
+            case .group(_, let members): return !members.isEmpty
+            }
         }
     }
 

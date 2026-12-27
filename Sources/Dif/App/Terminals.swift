@@ -1296,20 +1296,15 @@ final class TerminalManager {
         if hadFocus { store?.focusAfterHiding() }
     }
 
-    /// The terminals were on screen when DiffCode quit (#40): they come back, as ⌥F12 would bring them; the keyboard
-    /// stays where it is. The main window's tabs from then open again, each project's the first time its terminal
-    /// shows (#88); without them (saved by an older version), a shell in the current project.
+    /// Restore the panel's visibility. Reopening the main window's tabs is optional.
     func restoreAtLaunch() {
         guard AppEnvironment.hasTerminal, let store else { return }
         savesTabs = store.isMainWindow
         let ready = store.settings.terminalVisible && store.currentProject.map { !$0.needsAccess } == true
-        if savesTabs, let saved = store.settings.terminalTabs {
+        if savesTabs, store.settings.restoreTerminalTabs, let saved = store.settings.terminalTabs {
             pendingTabs = saved
-            if ready { isVisible = true }
-            return
         }
-        guard ready, let project = store.currentProject else { return }
-        open(in: project, takeFocus: false)
+        if ready { isVisible = true }
     }
 
     /// Another project became the current one: its tabs from last time open if the terminals show (#88).
@@ -1410,15 +1405,15 @@ final class TerminalManager {
 
     /// Runs a script: once its last run in the project is over, in that one's tab, afresh and with the old output gone
     /// (#153); else in a tab of its own.
-    func run(_ start: TerminalStart, in project: Project) {
+    func run(_ start: TerminalStart, in project: Project, directory: URL? = nil) {
         let free = sessions(for: project).filter { session in start.script.map(session.canRunAgain) == true }
         let shown = shownTab(in: project)
         guard let old = free.last(where: { shown?.panes.contains($0.id) == true }) ?? free.last,
               let index = openTabs.firstIndex(where: { $0.panes.contains(old.id) }) else {
-            open(in: project, start: start)
+            open(in: project, directory: directory, start: start)
             return
         }
-        let new = makeSession(projectID: project.id, directory: project.url, start: start)
+        let new = makeSession(projectID: project.id, directory: directory ?? project.url, start: start)
         openTabs[index].panes = openTabs[index].panes.map { $0 == old.id ? new.id : $0 }
         openTabs[index].active = new.id
         old.terminate()
@@ -1502,6 +1497,11 @@ final class TerminalManager {
         }
         if session.projectID == nil, !isMaximized { homeTabProjectID = store?.currentProject?.id }
         focus(session)
+    }
+
+    func selectTerminalProject(_ project: Project) {
+        if let tab = activeTab(for: project) { select(tab) }
+        else if !isMaximized { store?.select(project) }
     }
 
     /// ⌘1 to ⌘9 in a terminal: the tab at that place in the list.

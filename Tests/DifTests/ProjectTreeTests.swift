@@ -76,6 +76,17 @@ final class ProjectTreeTests: XCTestCase {
         XCTAssertEqual(rows.map(\.depth), [0, 1])
     }
 
+    func testManualGroupsOverrideFolderMembershipAndCanBeEmpty() {
+        let paths = ["/work/api", "/work/api/plugin", "/elsewhere/web"]
+        let groups = ["/work", "diffcode-group:release", "diffcode-group:empty"]
+        let membership = [paths[0]: groups[1], paths[2]: groups[1]]
+        let lines = ProjectTree.lines(rows: ProjectTree.rows(paths: paths), paths: paths, groups: groups,
+                                      membership: membership, emptyGroups: [groups[1], groups[2]])
+        XCTAssertEqual(lines.first, .group(index: 1, members: [0, 2]))
+        XCTAssertEqual(lines.last, .group(index: 2, members: []))
+        XCTAssertEqual(lines.count, 5)
+    }
+
     @MainActor func testReorderingKeepsSavedOrderWithinEachParentOrGroup() {
         let paths = ["/g/api", "/solo", "/g/api/plugin", "/g/web", "/g-2/x", "/elsewhere/topic", "/g/web/pkgs/tool"]
         let projects = paths.map { Project(url: URL(fileURLWithPath: $0)) }

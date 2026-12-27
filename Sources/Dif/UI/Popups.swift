@@ -1316,14 +1316,24 @@ struct SettingsView: View {
                     .frame(width: UI.s(240), alignment: .trailing)
                 }
                 Text(settings.useStagingArea
-                     ? L("Staged and unstaged changes are listed apart; a tick stages, as git add does",
-                         "已暂存和未暂存的改动分开列出；勾选即暂存，和 git add 一样")
+                     ? L("Commit takes staged changes, or working-tree changes if the staging area is empty",
+                         "有暂存内容时只提交暂存内容；暂存区为空时提交工作区改动")
                      : L("Ticks pick what to commit; git's staging area is left alone",
                          "勾选决定提交哪些内容，不动 git 的暂存区"))
                     .font(.ui(size: 11.5))
                     .foregroundStyle(Color.difText3)
                     .multilineTextAlignment(.trailing)
                     .fixedSize(horizontal: false, vertical: true)
+            }
+            row(L("Staging controls", "暂存操作样式")) {
+                Picker("", selection: $settings.stagingButtons) {
+                    Text(L("Checkboxes", "复选框")).tag(false)
+                    Text(L("+ / − Buttons", "＋ / − 按钮")).tag(true)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: UI.s(240))
+                .onChange(of: settings.stagingButtons) { _, _ in settings.save() }
             }
             VStack(alignment: .trailing, spacing: 6) {
                 row(L("Commit and Push", "提交并推送")) {
@@ -1426,6 +1436,11 @@ struct SettingsView: View {
                 }
             }
             if AppEnvironment.hasTerminal {
+                row(L("Restore terminal tabs at launch", "启动时恢复终端标签")) {
+                    Toggle("", isOn: $settings.restoreTerminalTabs)
+                        .labelsHidden()
+                        .onChange(of: settings.restoreTerminalTabs) { _, _ in settings.save() }
+                }
                 VStack(alignment: .trailing, spacing: 6) {
                     row(L("Terminal shell", "终端 shell")) { shellPicker(settings.terminalShell) }
                     Text(L("New terminals run it; repositories on another computer use the shell there",

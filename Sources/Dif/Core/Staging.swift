@@ -241,6 +241,43 @@ extension WorkingTree {
         return (record, failure)
     }
 
+    static func canDiscardUnstaged(_ change: FileChange) -> Bool {
+        change.stage != .staged && canCommitUnstaged(change) && !(change.isSubmodule && change.worktreeState == "D")
+    }
+
+    /// Restores tracked files from the index and moves new files to the Trash, with one undo record.
+    static func discardUnstaged(_ changes: [FileChange], in root: URL) async throws -> (Record, Error?) {
+        let new = changes.filter { $0.kind == .untracked || ($0.indexState == " " && $0.worktreeState == "A") }
+        let newPaths = Set(new.map(\.path))
+        let tracked = changes.filter { !newPaths.contains($0.path) }
+        for change in tracked where change.kind == .deleted {
+            let path = root.appendingPathComponent(change.path)
+            var blocked = await HostFiles.info(path)?.kind == .directory
+            var parent = path.deletingLastPathComponent()
+            while !blocked && parent.path != root.path && parent.path != "/" && !parent.path.isEmpty {
+                if let info = await HostFiles.info(parent), info.kind != .directory { blocked = true }
+                parent.deleteLastPathComponent()
+            }
+            if blocked {
+                throw Failure(message: L("Move the file or folder in the way of restoring “\(change.path)”.",
+                                         "恢复“\(change.path)”前，请先移开挡住路径的文件或文件夹。"))
+            }
+        }
+        var (record, failure) = tracked.isEmpty ? (Record(root: root), nil) : try await rollbackToIndex(tracked, in: root)
+        if failure == nil && !new.isEmpty {
+            do {
+                let failed = try await moveToTrash(new.map(\.path), record: &record)
+                let moved = Set(record.entries.filter(\.moved).map(\.path))
+                record.restageIntent = new.filter { $0.worktreeState == "A" && moved.contains($0.path) }.map(\.path)
+                try await git(["update-index", "--force-remove"], paths: record.restageIntent, in: root)
+                if let path = failed.first { failure = Failure(message: L("Could not discard “\(path)”.", "无法放弃“\(path)”的更改。")) }
+            } catch {
+                failure = error
+            }
+        }
+        return (record, failure)
+    }
+
     /// Rollback in the staging-area mode: a staged change goes back to HEAD, in the index and on disk; an unstaged one
     /// to what the index has, on disk only. What the index had comes back with the rest when the record is undone.
     static func rollbackStaging(_ changes: [FileChange], in root: URL) async throws -> (record: Record, failure: Error?) {
@@ -307,8 +344,27 @@ extension WorkingTree {
         return CommitResult(hash: hash, isRoot: isRoot, fileCount: count, message: text, amended: amended)
     }
 
-    /// What committing the index would bring, as `git diff --stat --patch` prints it (#35); with `amend`, the whole
-    /// amended commit.
+    /// A working-tree change that can go into a commit when the staging area is empty.
+    static func canCommitUnstaged(_ change: FileChange) -> Bool {
+        change.worktreeState != " " && change.kind != .conflicted && !change.path.hasSuffix("/")
+    }
+
+    static func commitUnstaged(message: String, in root: URL, gitDirectory: URL?) async throws -> CommitResult {
+        let directory: URL?
+        if let gitDirectory { directory = gitDirectory } else { directory = await Git.gitDirectory(in: root) }
+        let status = try await Git.status(in: root, gitDirectory: directory, staging: true)
+        guard status.isSplit, !status.split.contains(where: { $0.stage == .staged }),
+              status.operation == nil, status.conflictCount == 0 else {
+            throw Failure(message: L("The staging area or repository state changed. Review the changes and try again.",
+                                     "暂存区或仓库状态已变化，请检查变更后重试。"))
+        }
+        let changes = status.changes.filter(canCommitUnstaged)
+        guard !changes.isEmpty else { throw Failure(message: L("There are no changes to commit.", "没有可提交的改动。")) }
+        // A refused commit leaves the real index alone.
+        return try await commit(message: message, whole: changes, partial: [], in: root)
+    }
+
+    /// The diff of the staged changes, or of the full amended commit when amending.
     static func stagedDiff(amend: Bool, in root: URL) async throws -> String {
         var args = ["diff", "--cached", "--no-ext-diff", "--stat", "--patch", "-M"]
         if amend {

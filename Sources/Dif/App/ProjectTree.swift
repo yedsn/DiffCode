@@ -109,7 +109,8 @@ enum ProjectTree {
     }
 
     /// The nearest group folder that holds `path` (an index in `groups`).
-    static func group(of path: String, in groups: [String]) -> Int? {
+    static func group(of path: String, in groups: [String], membership: [String: String] = [:]) -> Int? {
+        if let assigned = membership[path], let index = groups.firstIndex(of: assigned) { return index }
         var best: Int?
         for (index, folder) in groups.enumerated() where path.hasPrefix(folder + "/") {
             if best.map({ folder.count > groups[$0].count }) ?? true { best = index }
@@ -118,14 +119,14 @@ enum ProjectTree {
     }
 
     /// Projects that can move past one another, in their order in the saved list.
-    static func siblingGroups(paths: [String], parents: [Int?], groups: [String]) -> [[Int]] {
+    static func siblingGroups(paths: [String], parents: [Int?], groups: [String], membership: [String: String] = [:]) -> [[Int]] {
         struct Level: Hashable {
             let parent: Int?
             let group: Int?
         }
         let siblings = Dictionary(grouping: paths.indices) { index in
             let parent = parents[index]
-            return Level(parent: parent, group: parent == nil ? group(of: paths[index], in: groups) : nil)
+            return Level(parent: parent, group: parent == nil ? group(of: paths[index], in: groups, membership: membership) : nil)
         }
         return Array(siblings.values)
     }
@@ -133,13 +134,14 @@ enum ProjectTree {
     /// The rows with the groups among them: each group where the first of its projects is, with all its projects
     /// (and what is under them) after it, one level in; nothing of a collapsed group. A group with no project in
     /// it is not shown, and nor is one inside a repository listed: its repositories sit under that one.
-    static func lines(rows: [Row], paths: [String], groups: [String], collapsed: Set<String> = []) -> [Line] {
+    static func lines(rows: [Row], paths: [String], groups: [String], collapsed: Set<String> = [],
+                      membership: [String: String] = [:], emptyGroups: Set<String> = []) -> [Line] {
         // Each top-level row with what follows it until the next one.
         var blocks: [[Row]] = []
         for row in rows {
             if row.depth == 0 || blocks.isEmpty { blocks.append([row]) } else { blocks[blocks.count - 1].append(row) }
         }
-        let owner = blocks.map { $0[0].depth == 0 ? group(of: paths[$0[0].index], in: groups) : nil }
+        let owner = blocks.map { $0[0].depth == 0 ? group(of: paths[$0[0].index], in: groups, membership: membership) : nil }
         var lines: [Line] = []
         var shown = Set<Int>()
         for (position, block) in blocks.enumerated() {
@@ -159,6 +161,7 @@ enum ProjectTree {
                 }
             }
         }
+        lines += groups.indices.filter { !shown.contains($0) && emptyGroups.contains(groups[$0]) }.map { .group(index: $0, members: []) }
         return lines
     }
 

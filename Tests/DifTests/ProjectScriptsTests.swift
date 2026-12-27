@@ -12,6 +12,33 @@ final class ProjectScriptsTests: XCTestCase {
 
     override func tearDown() { try? FileManager.default.removeItem(at: folder) }
 
+    func testVSCodeConfigurationsKeepTheirOrderAndResolveTheirDirectories() async throws {
+        let root = try XCTUnwrap(folder)
+        let settings = root.appendingPathComponent(".vscode")
+        let child = root.appendingPathComponent("sub folder")
+        try FileManager.default.createDirectory(at: settings, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: child, withIntermediateDirectories: true)
+        let json = """
+        {
+          // The same display name can occur twice.
+          "configurations": [
+            {"name":"Dev", "type":"node-terminal", "request":"launch", "command":"pwd", "cwd":"sub folder"},
+            {"name":"Dev", "type":"node-terminal", "request":"launch", "command":"echo ok"},
+            {"name":"Debug", "type":"node-terminal", "request":"launch", "command":"echo no", "preLaunchTask":"build"},
+            {"name":"Missing", "type":"node-terminal", "request":"launch", "command":"echo no", "cwd":"missing"},
+          ],
+        }
+        """
+        try Data(json.utf8).write(to: settings.appendingPathComponent("launch.json"))
+        let rows = try await VSCodeLaunch.read(in: root)
+        XCTAssertEqual(rows.map(\.name), ["Dev", "Dev", "Debug", "Missing"])
+        XCTAssertEqual(Set(rows.map(\.id)).count, rows.count)
+        XCTAssertEqual(try rows[0].command.get().directory.path, child.path)
+        XCTAssertEqual(try rows[1].command.get().directory.path, root.path)
+        XCTAssertThrowsError(try rows[2].command.get())
+        XCTAssertThrowsError(try rows[3].command.get())
+    }
+
     // MARK: Files
 
     func testWhatRunsAFile() {

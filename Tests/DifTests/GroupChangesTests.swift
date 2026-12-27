@@ -39,7 +39,7 @@ final class GroupChangesTests: XCTestCase {
             "  src/ 2",
             "    src/Routes.kt",
             "    src/Server.kt",
-            "  Unversioned Files 1",
+            "  \(L("Unversioned Files", "未跟踪文件")) 1",
             "    notes.txt",
             "web @feature/cart 1",
             "  app.ts",
@@ -61,7 +61,7 @@ final class GroupChangesTests: XCTestCase {
         XCTAssertEqual(describe(rows), [
             "services/api @main 3",
             "  src/ 2",
-            "  Unversioned Files 1",
+            "  \(L("Unversioned Files", "未跟踪文件")) 1",
             "    notes.txt",
             "web @feature/cart 1",
         ])

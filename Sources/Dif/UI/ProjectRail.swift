@@ -306,6 +306,7 @@ private struct AddProjectTile: View {
         .help(L("Add Project (⌘N) · right-click for SSH", "添加项目 (⌘N) · 右键可通过 SSH 添加"))
         .contextMenu {
             Button(L("Add Project…", "添加项目…")) { store.presentAddProject() }
+            if store.isMainWindow { Button(L("New Project Group…", "新建项目分组…")) { store.askProjectGroupName() } }
             Button(L("Add Repository over SSH…", "通过 SSH 添加仓库…")) { store.presentAddSSHProject() }
         }
     }

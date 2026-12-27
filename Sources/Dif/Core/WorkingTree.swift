@@ -87,6 +87,7 @@ enum WorkingTree {
         var entries: [Entry] = []
         /// Paths to stage again when undoing: those that were staged as new or renamed files.
         var restagePresent: [String] = []
+        var restageIntent: [String] = []
         /// The old names of renames, staged as deleted again when undoing.
         var restageAbsent: [String] = []
         /// Where this record's copies live.
@@ -392,11 +393,12 @@ enum WorkingTree {
 
     /// Moves `paths` to the Trash (aside, on another computer), adding an entry to `record` for each that went.
     /// Returns the paths that could not be moved.
-    private static func moveToTrash(_ paths: [String], record: inout Record) async throws -> [String] {
+    static func moveToTrash(_ paths: [String], record: inout Record) async throws -> [String] {
         let root = record.root
         if root.isSSH {
             let directory = try await makeBackupDirectory(for: root)
-            record.directory = directory
+            if record.directory == nil { record.directory = directory }
+            else { record.moreDirectories.append(directory) }
             let (moved, notMoved) = try await moveAway(paths, in: root, to: directory)
             for (path, place) in zip(paths, moved) {
                 if let place { record.entries.append(Entry(path: path, backup: place, moved: true)) }
@@ -533,6 +535,8 @@ enum WorkingTree {
         let present = zip(record.restagePresent, await stamps(record.restagePresent, in: record.root)).filter { $0.1 != nil }.map(\.0)
         let absent = zip(record.restageAbsent, await stamps(record.restageAbsent, in: record.root)).filter { $0.1 == nil }.map(\.0)
         try? await git(["add", "-A"], paths: present + absent, in: record.root)
+        let intent = record.restageIntent.filter { restored[$0] != nil }
+        try? await git(["add", "-N"], paths: intent, in: record.root)
         return (restored, skipped)
     }
 }

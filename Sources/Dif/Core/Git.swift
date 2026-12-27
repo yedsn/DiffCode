@@ -1018,6 +1018,16 @@ extension Git {
         return parseLog(data)
     }
 
+    static func recentCommitMessages(in dir: URL) async -> [String] {
+        guard let data = try? await run(["log", "-50", "-z", "--format=%B"], in: dir) else { return [] }
+        var seen = Set<String>()
+        return data.split(separator: 0).compactMap { record in
+            var message = String(decoding: record, as: UTF8.self).replacingOccurrences(of: "\r\n", with: "\n")
+            while message.last?.isWhitespace == true { message.removeLast() }
+            return !message.isEmpty && seen.insert(message).inserted ? message : nil
+        }
+    }
+
     static func commitBody(_ hash: String, in dir: URL) async -> String {
         ((try? await runString(["log", "-1", "--format=%B", hash], in: dir)) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)

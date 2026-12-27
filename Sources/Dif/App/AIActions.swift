@@ -85,7 +85,7 @@ extension AppStore {
         var amend = false
         switch target {
         case .group(let folder):
-            projects = groupProjects(folder).filter { !$0.includedChanges.isEmpty }
+            projects = groupProjects(folder).filter { !$0.commitCandidates(amend: false).isEmpty }
         case .project:
             guard let project = currentProject else { return }
             if let operation = project.status.operation {
@@ -94,7 +94,7 @@ extension AppStore {
                 return
             }
             amend = project.amend
-            projects = project.includedChanges.isEmpty && !amend ? [] : [project]
+            projects = project.commitCandidates(amend: amend).isEmpty && !amend ? [] : [project]
         }
         guard !projects.isEmpty else {
             showToast(nothingToCommitHint(staging: settings.useStagingArea))
@@ -102,7 +102,11 @@ extension AppStore {
         }
         // What was just typed is part of what gets committed, so of what the message describes.
         guard viewer.saveEdits() else { return }
-        let parts = projects.map { (project: $0, parts: tickedParts(of: $0)) }
+        let parts = projects.map { project in
+            let unstaged = project.commitsUnstaged(amend: amend)
+            return (project: project, parts: unstaged ? (whole: project.commitCandidates(amend: amend), partial: []) : tickedParts(of: project),
+                    staged: project.isStaging && !unstaged)
+        }
         var names: [String] = []
         if case .group(let folder) = target, projects.count > 1 { names = projects.map { groupTitle($0, in: folder) } }
         let root = projects[0].url
@@ -114,7 +118,7 @@ extension AppStore {
                 var diffs: [String] = []
                 for (number, item) in parts.enumerated() {
                     // In the staging-area mode (#35), what the index has is what goes in.
-                    let diff = item.project.isStaging
+                    let diff = item.staged
                         ? try await WorkingTree.stagedDiff(amend: amend, in: item.project.url)
                         : try await WorkingTree.pendingDiff(whole: item.parts.whole, partial: item.parts.partial, amend: amend,
                                                             in: item.project.url)
@@ -124,7 +128,7 @@ extension AppStore {
                     diffs.append(names.isEmpty ? shown : "Repository \(names[number]):\n\n" + shown)
                 }
                 guard !diffs.isEmpty else {
-                    throw AICommand.Failure(message: parts.contains { $0.project.isStaging }
+                    throw AICommand.Failure(message: parts.allSatisfy(\.staged)
                         ? L("What is staged has no changes to describe.", "暂存区里没有可描述的改动。")
                         : L("The ticked files have no changes to describe.", "勾选的文件里没有可描述的改动。"))
                 }

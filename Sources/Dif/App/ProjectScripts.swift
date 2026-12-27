@@ -99,7 +99,18 @@ extension AppStore {
         }
     }
 
-    private func run(_ script: String, named name: String, banner: String, in project: Project, line: @escaping (Shell.Launch) -> String) {
+    func runLaunchConfiguration(_ configuration: VSCodeLaunch.Configuration, in project: Project) {
+        guard case .success(let command) = configuration.command else { return }
+        run("vscode \(configuration.id)", named: configuration.name, banner: command.line, in: project, directory: command.directory) { shell in
+            if let target = command.directory.sshTarget {
+                return ScriptCommand.remoteLine(command: command.line, target: target, directory: command.directory.remotePath)
+            }
+            return ScriptCommand.localLine(command: command.line, shell: shell)
+        }
+    }
+
+    private func run(_ script: String, named name: String, banner: String, in project: Project, directory: URL? = nil,
+                     line: @escaping (Shell.Launch) -> String) {
         // What was typed goes to the file first: it may be the script, or what the script builds.
         guard canRunScripts(in: project), viewer.saveEdits() else { return }
         Task { @MainActor [weak self, weak project] in
@@ -107,9 +118,13 @@ extension AppStore {
             let deadline = Date().addingTimeInterval(10)
             while let self, !self.viewer.remoteWritesOnTheirWay.isEmpty, Date() < deadline { try? await Task.sleep(for: .milliseconds(50)) }
             guard let self, let project, self.projects.contains(where: { $0.id == project.id }) else { return }
+            if let directory, !(await VSCodeLaunch.isDirectory(directory)) {
+                self.showToast(VSCodeLaunch.unavailableDirectory(directory).message)
+                return
+            }
             if project.id != self.selectedProjectID { self.select(project) }
             let start = TerminalStart(line: line(Shell.launch(self.settings.terminalShell)), banner: "$ " + banner, name: name, script: script)
-            self.terminals.run(start, in: project)
+            self.terminals.run(start, in: project, directory: directory)
         }
     }
 

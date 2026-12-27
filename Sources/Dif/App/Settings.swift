@@ -201,6 +201,7 @@ final class Settings {
     var treeInList: Bool
     /// The terminals were on screen when DiffCode last quit, so they come back with it (#40).
     var terminalVisible: Bool
+    var restoreTerminalTabs: Bool
     /// Every terminal tab open when DiffCode last quit, to open again (#88); nil: saved by a version without them.
     var terminalTabs: [SavedTerminalTab]?
     var commitBoxHeight: Double
@@ -255,6 +256,7 @@ final class Settings {
     /// The Changes list is git's index, staged and unstaged, and Commit commits what is staged (#35); off, ticks
     /// pick what to commit and the index is left alone.
     var useStagingArea: Bool
+    var stagingButtons: Bool
     /// Commit and Push shows the push dialog before pushing (#62); off, it pushes to the upstream at once.
     var confirmCommitPush: Bool
     /// The commit button pushes after the commit, and says so (#121): the way last picked in its menu.
@@ -378,6 +380,7 @@ final class Settings {
         followFile = defaults.object(forKey: "followFile") as? Bool ?? false
         showIgnoredFiles = defaults.bool(forKey: "showIgnoredFiles")
         useStagingArea = defaults.bool(forKey: "useStagingArea")
+        stagingButtons = defaults.bool(forKey: "stagingButtons")
         confirmCommitPush = defaults.object(forKey: "confirmCommitPush") as? Bool ?? true
         commitThenPush = defaults.bool(forKey: "commitThenPush")
         prominentScrollbars = defaults.bool(forKey: "prominentScrollbars")
@@ -421,6 +424,7 @@ final class Settings {
         projectNames = (defaults.dictionary(forKey: "projectNames") as? [String: String] ?? [:]).filter { !$0.value.isEmpty }
         branchFavorites = defaults.dictionary(forKey: "branchFavorites") as? [String: [String: Bool]] ?? [:]
         branchFolds = defaults.dictionary(forKey: "branchFolds") as? [String: [String]] ?? [:]
+        restoreTerminalTabs = defaults.bool(forKey: "restoreTerminalTabs")
         terminalTabs = (defaults.array(forKey: "terminalTabs") as? [[String: Any]])?.compactMap(SavedTerminalTab.init(plist:))
         shortcuts = defaults.dictionary(forKey: "shortcuts") as? [String: String] ?? [:]
     }
@@ -473,6 +477,7 @@ final class Settings {
         defaults.set(followFile, forKey: "followFile")
         defaults.set(showIgnoredFiles, forKey: "showIgnoredFiles")
         defaults.set(useStagingArea, forKey: "useStagingArea")
+        defaults.set(stagingButtons, forKey: "stagingButtons")
         defaults.set(confirmCommitPush, forKey: "confirmCommitPush")
         defaults.set(commitThenPush, forKey: "commitThenPush")
         defaults.set(prominentScrollbars, forKey: "prominentScrollbars")
@@ -493,6 +498,7 @@ final class Settings {
         defaults.set(treeOpenApp, forKey: "treeOpenApp")  // nil removes the key
         defaults.set(branchFavorites, forKey: "branchFavorites")
         defaults.set(branchFolds, forKey: "branchFolds")
+        defaults.set(restoreTerminalTabs, forKey: "restoreTerminalTabs")
         if let terminalTabs { defaults.set(terminalTabs.map(\.plist), forKey: "terminalTabs") }
         defaults.set(gitGraphMaximized, forKey: "gitGraphMaximized")
         defaults.set(gitGraphBranches, forKey: "gitGraphBranches")

@@ -88,7 +88,8 @@ enum GroupChangeTree {
 extension AppStore {
     /// The group whose changes the list column shows, if it still has repositories.
     var groupInView: String? {
-        guard let folder = selectedGroup, projectGroups.contains(folder), !groupProjects(folder).isEmpty else { return nil }
+        guard let folder = selectedGroup, projectGroups.contains(folder),
+              Self.isManualGroup(folder) || !groupProjects(folder).isEmpty else { return nil }
         return folder
     }
 
@@ -99,7 +100,7 @@ extension AppStore {
         let owners = projects.map { project in project.worktreeOf.flatMap { id in projects.firstIndex { $0.id == id } } }
         return ProjectTree.rows(paths: paths, owners: owners, order: projectReadingOrder).compactMap { row in
             let top = ProjectTree.ancestors(of: row.index, parents: parents).last ?? row.index
-            guard let group = ProjectTree.group(of: paths[top], in: projectGroups), projectGroups[group] == folder else { return nil }
+            guard let group = projectGroupIndex(for: paths[top]), projectGroups[group] == folder else { return nil }
             return projects[row.index]
         }
     }
@@ -146,7 +147,7 @@ extension AppStore {
     /// A click on a group in the sidebar: the changes of all its repositories in the list column.
     func selectGroup(_ folder: String) {
         let members = groupProjects(folder)
-        guard !members.isEmpty else { return }
+        guard !members.isEmpty || (Self.isManualGroup(folder) && projectGroups.contains(folder)) else { return }
         projectPicks.clear()
         unfoldRail(for: folder)
         if selectedGroup != folder {
@@ -156,6 +157,12 @@ extension AppStore {
             groupFilter = ""
         }
         if !listVisible { listVisible = true }
+        guard !members.isEmpty else {
+            selectedProjectID = nil
+            syncViewer()
+            persistProjects()
+            return
+        }
         let current = members.first { $0.id == selectedProjectID }
         let active = [current].compactMap { $0 }.first { !$0.changes.isEmpty } ?? members.first { !$0.changes.isEmpty } ?? current ?? members[0]
         for project in members { project.refresh() }
@@ -369,7 +376,8 @@ extension AppStore {
             focusCommitMessage()
             return
         }
-        let picked = groupProjects(folder).filter { !$0.includedChanges.isEmpty }
+        guard !settings.useStagingArea || !isApplyingEdit else { return }
+        let picked = groupProjects(folder).filter { !$0.commitCandidates(amend: false).isEmpty }
         guard !picked.isEmpty else {
             showToast(nothingToCommitHint(staging: settings.useStagingArea))
             return
@@ -380,16 +388,17 @@ extension AppStore {
             return
         }
         guard viewer.saveEdits() else { return }
+        let commits = picked.map { (project: $0, unstaged: $0.commitsUnstaged(amend: false)) }
         isGroupCommitting = true
         Task { @MainActor [weak self] in
             guard let self else { return }
             var done: [(project: Project, result: WorkingTree.CommitResult)] = []
             var failed: (project: Project, error: Error)?
             var files = 0
-            for project in picked {
+            for (project, unstaged) in commits {
                 project.isCommitting = true
                 do {
-                    let (result, _) = try await self.commitTicked(in: project, message: message, amend: false)
+                    let (result, _) = try await self.commitTicked(in: project, message: message, amend: false, unstaged: unstaged)
                     done.append((project, result))
                     files += result.fileCount
                 } catch {

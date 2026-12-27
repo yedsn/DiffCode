@@ -61,6 +61,44 @@ class StagingTests: XCTestCase {
         try git("commit", "-q", "-m", message)
     }
 
+    func testDirectCommitWithAnEmptyIndexIncludesNewFilesAndRechecksTheIndex() async throws {
+        try write("a.txt", "one\n")
+        try commitAll("Initial")
+        try write("a.txt", "two\n")
+        try write("new.txt", "new\n")
+        let result = try await WorkingTree.commitUnstaged(message: "Working tree", in: repo, gitDirectory: nil)
+        XCTAssertEqual(result.fileCount, 2)
+        let committed = try await output(["show", "HEAD:new.txt"])
+        XCTAssertEqual(committed, "new\n")
+        try write("a.txt", "staged\n")
+        try git("add", "a.txt")
+        do {
+            _ = try await WorkingTree.commitUnstaged(message: "Stale request", in: repo, gitDirectory: nil)
+            XCTFail("The working-tree commit must be refused after staging has changed")
+        } catch let error as WorkingTree.Failure {
+            XCTAssertFalse(error.message.isEmpty)
+        }
+        let staged = try await output(["show", ":a.txt"])
+        XCTAssertEqual(staged, "staged\n")
+    }
+
+    func testDiscardKeepsStagedContentAndUndoRestoresTheWorkingTree() async throws {
+        try write("a.txt", "one\n")
+        try commitAll("Initial")
+        try write("a.txt", "staged\n")
+        try git("add", "a.txt")
+        try write("a.txt", "working tree\n")
+        let changes = try await status().unstaged
+        let (record, failure) = try await WorkingTree.discardUnstaged(changes, in: repo)
+        defer { record.discard() }
+        XCTAssertNil(failure)
+        XCTAssertEqual(try read("a.txt"), "staged\n")
+        _ = await WorkingTree.undo(record)
+        XCTAssertEqual(try read("a.txt"), "working tree\n")
+        let staged = try await output(["show", ":a.txt"])
+        XCTAssertEqual(staged, "staged\n")
+    }
+
     func testAFileWithStagedAndUnstagedChangesIsInBothLists() async throws {
         try write("a.txt", "one\ntwo\n")
         try write("gone.txt", "bye\n")

@@ -15,6 +15,7 @@ struct SidebarView: View {
     @State private var ignoringDrag = false
     /// Where the list's content is scrolled to, and its scroll view: read during a drag, without drawing again.
     @State private var listScroll = ListScroll()
+    @State private var showsRunPanel = false
 
     var body: some View {
         GeometryReader { proxy in
@@ -60,6 +61,9 @@ struct SidebarView: View {
                             .contextMenu {
                                 Button(L("Add Project…", "添加项目…")) { store.presentAddProject() }
                                 Button(L("Add Repository over SSH…", "通过 SSH 添加仓库…")) { store.presentAddSSHProject() }
+                                if store.isMainWindow {
+                                    Button(L("New Project Group…", "新建项目分组…")) { store.askProjectGroupName() }
+                                }
                             }
                         }
                     }
@@ -126,8 +130,13 @@ struct SidebarView: View {
                     projects
                 }
 
+                if showsRunPanel {
+                    Divider().opacity(0.5)
+                    VSCodeRunPanel(project: store.groupInView == nil ? store.currentProject : nil)
+                        .frame(height: min(UI.s(210), proxy.size.height * 0.4))
+                }
                 Divider().opacity(0.5)
-                SidebarFooter()
+                SidebarFooter(showsRunPanel: $showsRunPanel)
             }
         }
         // Opaque, like the other panels. The system's translucent sidebar material let a bright wallpaper or
@@ -200,7 +209,7 @@ struct SidebarView: View {
                                     .id(item.id)
                             case .project(let row):
                                 let project = everyProject[row.index]
-                                let group = row.parent == nil ? ProjectTree.group(of: paths[row.index], in: everyGroup) : nil
+                                let group = row.parent == nil ? store.projectGroupIndex(for: paths[row.index]) : nil
                                 // While searching the arrows fold for the search only (#132); a project shown only because
                                 // one found is inside it is dimmed, and what was found is marked in the names.
                                 ProjectRow(project: project, isSelected: project.id == store.selectedProjectID && store.groupInView == nil,
@@ -744,7 +753,7 @@ private struct GroupRow: View {
                 .frame(width: UI.s(24), height: UI.s(24))
                 .overlay(Image(systemName: collapsed ? "folder.fill" : "folder").font(.ui(size: 11, weight: .medium)).foregroundStyle(Color.difText2))
             VStack(alignment: .leading, spacing: 1) {
-                Text(ProjectSearchHighlight.text((folder as NSString).lastPathComponent, query: query))
+                Text(ProjectSearchHighlight.text(store.projectGroupName(folder), query: query))
                     .font(.ui(size: 13, weight: .medium))
                     .foregroundStyle(Color.difText)
                     .lineLimit(1)
@@ -775,7 +784,7 @@ private struct GroupRow: View {
             if focusesList { store.focusProjects() }
         }
         .onHover { hovering = $0 }
-        .help(folder)
+        .help(AppStore.isManualGroup(folder) ? store.projectGroupName(folder) : folder)
         .contextMenu {
             if picked.contains(folder), !store.removableProjects(picked).isEmpty {
                 RemovePickedButton(picked: picked)
@@ -789,13 +798,18 @@ private struct GroupRow: View {
     @ViewBuilder private func menu(collapsed: Bool) -> some View {
         Button(L("Show Changes of All Repositories", "查看所有仓库的改动")) { store.selectGroup(folder) }
         Button(collapsed ? L("Expand", "展开") : L("Collapse", "折叠")) { store.toggleCollapsed(group: folder) }
-        Button(L("Reveal in Finder", "在 Finder 中显示")) { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: folder)]) }
-        Button(L("Copy Path", "复制路径")) {
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(folder, forType: .string)
+        Button(L("Rename Group…", "重命名分组…")) { store.askProjectGroupName(folder) }
+        if AppStore.isManualGroup(folder) {
+            AddRepositoryToGroupMenu(folder: folder)
+        } else {
+            Button(L("Reveal in Finder", "在 Finder 中显示")) { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: folder)]) }
+            Button(L("Copy Path", "复制路径")) {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(folder, forType: .string)
+            }
         }
         Button(L("Refresh", "刷新")) { store.refreshAndDiscover(group: folder) }
-        if AppEnvironment.hasTerminal {
+        if AppEnvironment.hasTerminal && !AppStore.isManualGroup(folder) {
             Divider()
             Button(L("Open Terminal Here", "在这里打开终端")) { store.openTerminal(inGroup: folder) }
         }
@@ -957,10 +971,11 @@ private struct ProjectRow: View {
                     .foregroundStyle(Color.difText3)
                     .help(L("On \(target.label), over SSH", "在 \(target.label) 上，通过 SSH"))
             }
-            if store.terminals.hasSessions(project) {
+            let terminals = store.terminals.sessions(for: project).count
+            if terminals > 0 {
                 // A terminal is open here; orange once it rings for attention (an agent waiting on you).
                 let waiting = store.terminals.needsAttention(project)
-                Image(systemName: waiting ? "terminal.fill" : "terminal")
+                Label("\(terminals)", systemImage: waiting ? "terminal.fill" : "terminal")
                     .font(.ui(size: 10, weight: .medium))
                     .foregroundStyle(waiting ? Color.orange : Color.difText3)
                     .help(waiting ? L("A terminal here wants attention", "这里有终端在等你") : L("Has open terminals", "有打开的终端"))
@@ -1019,6 +1034,7 @@ private struct ProjectRow: View {
         Button(L("Refresh", "刷新")) { store.refreshAndDiscover(project) }
         // Its name in DiffCode only (#127): the folder keeps its own.
         Button(L("Rename…", "重命名…")) { store.askProjectName(project) }
+        ProjectGroupMembershipMenu(project: project)
         Divider()
         ProjectRemoteItems(project: project)
         if AppEnvironment.hasTerminal && !project.needsAccess {
@@ -1045,9 +1061,40 @@ private struct ProjectRow: View {
             // A top-level project, not one in a group: the group is set aside as a whole.
             if depth == 0 { setAsideButton(store: store, key: project.key) }
             Divider()
-        }
-        if !project.isDerived {
             Button(L("Remove from \(appName)", "从 \(appName) 中移除"), role: .destructive) { store.remove(project) }
+        }
+    }
+}
+
+struct AddRepositoryToGroupMenu: View {
+    let folder: String
+    @Environment(AppStore.self) private var store
+
+    var body: some View {
+        Menu(L("Add Repository", "添加仓库")) {
+            ForEach(store.projects.filter { store.canAssignProjectGroup($0) && store.manualGroupMembers[$0.key] != folder }) { project in
+                Button(project.name) { store.assign(project, toGroup: folder) }
+            }
+            Button(L("Choose a Git Repository…", "选择 Git 仓库…")) { store.presentAddProject(in: folder) }
+        }
+    }
+}
+
+struct ProjectGroupMembershipMenu: View {
+    let project: Project
+    @Environment(AppStore.self) private var store
+
+    var body: some View {
+        if store.canAssignProjectGroup(project), !store.manualGroups.isEmpty {
+            Menu(L("Move to Project Group", "移到项目分组")) {
+                ForEach(store.manualGroups, id: \.self) { group in
+                    Button(store.projectGroupName(group)) { store.assign(project, toGroup: group) }
+                        .disabled(store.manualGroupMembers[project.key] == group)
+                }
+            }
+            if store.manualGroupMembers[project.key] != nil {
+                Button(L("Remove from Project Group", "移出项目分组")) { store.assign(project, toGroup: nil) }
+            }
         }
     }
 }
@@ -1127,6 +1174,7 @@ struct ProjectAvatar: View {
 
 private struct SidebarFooter: View {
     @Environment(AppStore.self) private var store
+    @Binding var showsRunPanel: Bool
 
     var body: some View {
         HStack(spacing: 2) {
@@ -1138,6 +1186,11 @@ private struct SidebarFooter: View {
             .foregroundStyle(Color.difText3)
             .help(L("Memory used by \(appName) right now", "\(appName) 当前占用的内存"))
             Spacer()
+            if AppEnvironment.hasTerminal {
+                IconButton(symbol: "play.fill", help: L("Run", "运行"), isActive: showsRunPanel, size: 12) {
+                    showsRunPanel.toggle()
+                }
+            }
             IconButton(symbol: "keyboard", help: store.tip(L("Keymap", "快捷键"), "help.keymap"), size: 12) { store.present(.keymap) }
             IconButton(symbol: "gearshape", help: L("Settings (⌘,)", "设置 (⌘,)"), size: 12) { store.present(.settings) }
         }

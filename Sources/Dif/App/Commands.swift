@@ -187,6 +187,9 @@ extension AppStore {
             // File
             AppCommand(id: "project.add", title: L("Add Project…", "添加项目…"), symbol: "plus.rectangle.on.folder", group: .file,
                        key: "n", modifiers: .command) { [weak self] in self?.presentAddProject() },
+            AppCommand(id: "project.group.create", title: L("New Project Group…", "新建项目分组…"), symbol: "folder", group: .file) { [weak self] in
+                self?.askProjectGroupName()
+            },
             // A repository on another computer, over SSH (#13).
             AppCommand(id: "project.addSSH", title: L("Add Repository over SSH…", "通过 SSH 添加仓库…"), symbol: "network",
                        group: .file) { [weak self] in self?.presentAddSSHProject() },

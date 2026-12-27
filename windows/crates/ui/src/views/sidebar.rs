@@ -86,7 +86,7 @@ pub fn sidebar(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dy
     ui.hline(footer.x, footer.y, footer.w, t.hairline.alpha(0.5));
     sidebar_footer(app, ui, footer);
 
-    if cfg!(windows) && app.vscode_launch.open {
+    if app.vscode_launch.open {
         app.update_vscode_launch();
         let height = t.s(210.0).min(area.h * 0.4);
         let run = area.take_bottom(height);
@@ -1038,7 +1038,7 @@ fn sidebar_footer(app: &mut App, ui: &mut Ui, rect: Rect) {
     let settings = Rect::new(rect.right() - t.s(8.0) - size.w, rect.center().y - size.h / 2.0, size.w, size.h);
     let keymap = settings.offset(-(size.w + t.s(2.0)), 0.0);
     let run = keymap.offset(-(size.w + t.s(2.0)), 0.0);
-    if cfg!(windows) && icon_button(ui, Id::new("footer-run"), run, Icon::Play, &l("Run", "运行"), true, app.vscode_launch.open).clicked {
+    if icon_button(ui, Id::new("footer-run"), run, Icon::Play, &l("Run", "运行"), true, app.vscode_launch.open).clicked {
         app.toggle_vscode_launch();
         ui.request_repaint();
     }

@@ -91,7 +91,7 @@ extension AppStore {
         guard let index = projects.firstIndex(where: { $0.id == project.id }) else { return nil }
         let top = ProjectTree.ancestors(of: index, parents: projectParents).last ?? index
         let key = projects[top].key
-        return ProjectTree.group(of: key, in: projectGroups).map { projectGroups[$0] } ?? key
+        return projectGroupIndex(for: key).map { projectGroups[$0] } ?? key
     }
 
     /// The tab on screen: the group whose changes show, or the current project's.

@@ -61,6 +61,7 @@ struct ProjectPanel: View {
             }
             Spacer(minLength: 0)
             if buttons == .all, project.tab == .changes, !files, project.comparison == nil {
+                StagingModeButton()
                 let canRollback = store.canRollbackSelection(in: project)
                 IconButton(symbol: "arrow.uturn.backward", help: store.tip(L("Rollback…", "回滚…"), "git.rollback"), size: 11.5) {
                     store.rollback(store.selectedChanges(in: project).filter(AppStore.canRollback), in: project)
@@ -198,9 +199,12 @@ struct ChangesList: View {
                                  if row.file != nil { store.pinPreview(); store.focusViewer() } else { toggle(row) }
                              },
                              menu: { row in rowMenu(row) },
-                             dragURLs: { row in project.existingURLs(store.editTargets(for: row, in: project)) }) { row, _, _ in
+                             dragURLs: { row in project.existingURLs(store.editTargets(for: row, in: project)) }) { row, selected, _ in
                     ChangeRowView(row: row, showDirectory: store.settings.flatList, inclusion: inclusion(row, listing),
-                                  staging: project.isStaging, onToggleInclusion: { toggleInclusion(row) }) { toggle(row) }
+                                  staging: project.isStaging, stagingButtons: store.settings.stagingButtons, selected: selected,
+                                  onToggleInclusion: { toggleInclusion(row) }, onStage: { staged in
+                        store.setStaged(staged, ChangeTree.files(for: [row.id], in: store.visibleChanges(in: project)), in: project)
+                    }, onDiscard: discardAction(row)) { toggle(row) }
                 }
             }
             }
@@ -229,6 +233,12 @@ struct ChangesList: View {
         guard !files.isEmpty else { return }
         // A partly ticked file or folder becomes wholly ticked, as a mixed checkbox does.
         project.setIncluded(!files.allSatisfy { project.inclusion($0) == .on }, files)
+    }
+
+    private func discardAction(_ row: ChangeRow) -> (() -> Void)? {
+        let files = row.file.map { [$0] } ?? ChangeTree.files(for: [row.id], in: store.visibleChanges(in: project))
+        guard files.contains(where: WorkingTree.canDiscardUnstaged) else { return nil }
+        return { store.discardUnstaged(files, in: project) }
     }
 
     private func handleKey(_ event: NSEvent, _ row: ChangeRow?, _ rows: [ChangeRow]) -> Bool {
@@ -275,6 +285,16 @@ struct ChangesList: View {
         let targets = store.editTargets(for: row, in: project)
         let rollback = targets.filter(AppStore.canRollback)
         let delete = targets.filter(AppStore.canDelete)
+        if project.isStaging {
+            for stage in [true, false] where targets.contains(where: { $0.stage == (stage ? .unstaged : .staged) && $0.kind != .conflicted }) {
+                menu.addItem(ClosureMenuItem(stage ? L("Stage", "暂存") : L("Unstage", "取消暂存")) {
+                    store.setStaged(stage, targets, in: project)
+                })
+            }
+        }
+        if targets.contains(where: WorkingTree.canDiscardUnstaged) {
+            menu.addItem(ClosureMenuItem(L("Discard Unstaged Changes…", "放弃未暂存的更改…")) { store.discardUnstaged(targets, in: project) })
+        }
         if !rollback.isEmpty {
             menu.addItem(ClosureMenuItem(rollback.count == 1 ? L("Rollback…", "回滚…")
                                                              : L("Rollback \(rollback.count) Files…", "回滚 \(rollback.count) 个文件…")) {
@@ -876,10 +896,17 @@ struct ChangeRowView: View {
     var inclusion: Inclusion? = nil
     /// The staging-area mode (#35): the tick stages and unstages.
     var staging = false
+    var stagingButtons = false
+    var selected = false
     var onToggleInclusion: () -> Void = {}
+    var onStage: (Bool) -> Void = { _ in }
+    var onDiscard: (() -> Void)? = nil
     /// Two folders compared (#146): a file only one of them has was not deleted or added, and its group says where it is.
     var isBetweenFolders = false
     var onToggle: () -> Void
+    @State private var hovered = false
+
+    private var usesStageButtons: Bool { staging && stagingButtons }
 
     var body: some View {
         HStack(spacing: 5) {
@@ -938,9 +965,32 @@ struct ChangeRowView: View {
                         .frame(width: UI.s(14))
                 }
             }
+            if usesStageButtons, let stage = buttonStage {
+                let title = stage ? L("Stage", "暂存") : L("Unstage", "取消暂存")
+                IconButton(symbol: stage ? "plus" : "minus", help: title, size: 11) { onStage(stage) }
+                    .opacity(hovered || selected ? 1 : 0)
+                    .allowsHitTesting(hovered || selected)
+            }
+            if let onDiscard {
+                IconButton(symbol: "arrow.uturn.backward", help: L("Discard Unstaged Changes…", "放弃未暂存的更改…"), size: 11, action: onDiscard)
+                    .opacity(hovered || selected ? 1 : 0)
+                    .allowsHitTesting(hovered || selected)
+            }
         }
         .padding(.trailing, 14)
+        .onHover { hovered = $0 }
         .help(helpText)
+    }
+
+    private var buttonStage: Bool? {
+        guard inclusion != nil else { return nil }
+        if let change = row.file {
+            guard change.kind != .conflicted, let stage = change.stage else { return nil }
+            return stage == .unstaged
+        }
+        guard case .group = row.kind else { return nil }
+        let id = GroupChangeTree.split(row.id)?.row ?? row.id
+        return id != "g:staged"
     }
 
     private var helpText: String {
@@ -952,7 +1002,7 @@ struct ChangeRowView: View {
 
     @ViewBuilder
     private var tick: some View {
-        if let inclusion {
+        if let inclusion, !usesStageButtons {
             CommitCheckbox(state: inclusion, staging: staging, action: onToggleInclusion)
         }
     }

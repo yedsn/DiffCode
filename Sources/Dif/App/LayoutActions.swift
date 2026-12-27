@@ -11,6 +11,8 @@ extension AppStore {
         if let project = currentProject, !gitMissing, !project.needsAccess {
             regions.formUnion([.list, .graph])
             if AppEnvironment.hasTerminal { regions.insert(.terminal) }
+        } else if !gitMissing, groupInView != nil {
+            regions.insert(.list)
         }
         return regions
     }
@@ -30,7 +32,7 @@ extension AppStore {
     /// holds the welcome or the notice, whatever its switch says; and a window never shows nothing.
     var shownRegions: Set<Region> {
         var shown = availableRegions.filter(isOn)
-        if gitMissing || currentProject.map({ $0.needsAccess }) ?? true { shown.insert(.viewer) }
+        if gitMissing || (currentProject?.needsAccess ?? (groupInView == nil)) { shown.insert(.viewer) }
         if shown.isEmpty { shown.insert(.viewer) }
         return shown
     }

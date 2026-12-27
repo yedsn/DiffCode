@@ -104,6 +104,7 @@ struct ProjectTabBar: View {
             }
             .contextMenu {
                 Button(L("Add Project…", "添加项目…")) { store.presentAddProject() }
+                if store.isMainWindow { Button(L("New Project Group…", "新建项目分组…")) { store.askProjectGroupName() } }
                 Button(L("Add Repository over SSH…", "通过 SSH 添加仓库…")) { store.presentAddSSHProject() }
             }
         }
@@ -182,7 +183,7 @@ extension AppStore {
     /// What a tab is called: its project's name, or its group's folder's.
     func tabTitle(_ tab: TopTab) -> String {
         switch tab.kind {
-        case .group(let folder, _): return (folder as NSString).lastPathComponent
+        case .group(let folder, _): return projectGroupName(folder)
         case .project(let id): return projects.first { $0.id == id }?.name ?? ""
         }
     }
@@ -315,7 +316,9 @@ extension AppStore {
         var project: Project?
         if case .project(let id) = tab.kind { project = projects.first { $0.id == id } }
         var lines = named ? [tabTitle(tab)] : []
-        lines.append(project?.url.displayPath ?? tab.key)
+        if let project { lines.append(project.url.displayPath) }
+        else if !Self.isManualGroup(tab.key) { lines.append(tab.key) }
+        else if !named { lines.append(tabTitle(tab)) }
         if let project {
             var line = project.branchLabel
             if changes > 0 { line += L(" · \(changes) changes", " · \(changes) 处改动") }
@@ -361,6 +364,7 @@ struct ProjectTabMenu: View {
             }
             Button(L("Refresh", "刷新")) { store.refreshAndDiscover(project) }
             Button(L("Rename…", "重命名…")) { store.askProjectName(project) }
+            ProjectGroupMembershipMenu(project: project)
             Divider()
             ProjectRemoteItems(project: project)
             if AppEnvironment.hasTerminal && !project.needsAccess {
@@ -374,13 +378,18 @@ struct ProjectTabMenu: View {
             Button(L("Remove from \(appName)", "从 \(appName) 中移除"), role: .destructive) { store.closeTab(tab.key) }
         } else if case .group(let folder, let members) = tab.kind {
             Button(L("Show Changes of All Repositories", "查看所有仓库的改动")) { store.selectGroup(folder) }
-            Button(L("Reveal in Finder", "在 Finder 中显示")) { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: folder)]) }
-            Button(L("Copy Path", "复制路径")) {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(folder, forType: .string)
+            Button(L("Rename Group…", "重命名分组…")) { store.askProjectGroupName(folder) }
+            if AppStore.isManualGroup(folder) {
+                AddRepositoryToGroupMenu(folder: folder)
+            } else {
+                Button(L("Reveal in Finder", "在 Finder 中显示")) { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: folder)]) }
+                Button(L("Copy Path", "复制路径")) {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(folder, forType: .string)
+                }
             }
             Button(L("Refresh", "刷新")) { store.refreshAndDiscover(group: folder) }
-            if AppEnvironment.hasTerminal {
+            if AppEnvironment.hasTerminal && !AppStore.isManualGroup(folder) {
                 Divider()
                 Button(L("Open Terminal Here", "在这里打开终端")) { store.openTerminal(inGroup: folder) }
             }
@@ -425,7 +434,7 @@ struct AllProjectsList: View {
             case .project(let row):
                 let project = store.projects[row.index]
                 let above = row.parent.map { store.projects[$0].key }
-                    ?? (row.depth > 0 ? ProjectTree.group(of: project.key, in: store.projectGroups).map { store.projectGroups[$0] } : nil)
+                    ?? (row.depth > 0 ? store.projectGroupIndex(for: project.key).map { store.projectGroups[$0] } : nil)
                 let title = project.displayName == nil && project.worktreeOf == nil && above.map { project.key.hasPrefix($0 + "/") } == true
                     ? String(project.key.dropFirst(above!.count + 1)) : project.name
                 return .project(project, depth: row.depth, title: title)
@@ -497,7 +506,7 @@ struct AllProjectsList: View {
                     .frame(width: UI.s(20), height: UI.s(20))
                     .overlay(Image(systemName: "folder").font(.ui(size: 9.5, weight: .medium)).foregroundStyle(Color.difText2))
             } text: {
-                Text((folder as NSString).lastPathComponent).font(.ui(size: 12.5, weight: .medium)).foregroundStyle(Color.difText).lineLimit(1)
+                Text(store.projectGroupName(folder)).font(.ui(size: 12.5, weight: .medium)).foregroundStyle(Color.difText).lineLimit(1)
                 Text(n == 1 ? L("1 repository", "1 个仓库") : L("\(n) repositories", "\(n) 个仓库"))
                     .font(.ui(size: 10.5)).foregroundStyle(Color.difText2).lineLimit(1)
             } count: { changes }

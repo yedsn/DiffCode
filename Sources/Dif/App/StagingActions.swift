@@ -29,7 +29,7 @@ extension AppStore {
         var work: [(Project, [FileChange])] = []
         for (project, changes) in parts {
             var seen = Set<String>()
-            let targets = changes.filter { $0.stage == wanted && $0.kind != .conflicted && seen.insert($0.path).inserted }
+            let targets = changes.filter { $0.stage == wanted && $0.kind != .conflicted && !project.isCommitting && seen.insert($0.path).inserted }
             if !targets.isEmpty { work.append((project, targets)) }
         }
         let all = work.flatMap(\.1)

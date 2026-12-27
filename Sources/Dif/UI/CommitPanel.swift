@@ -4,6 +4,17 @@ import SwiftUI
 /// Whether a row's files go into the next commit.
 enum Inclusion: Equatable { case on, mixed, off }
 
+struct StagingModeButton: View {
+    @Environment(AppStore.self) private var store
+
+    var body: some View {
+        let active = store.settings.useStagingArea
+        IconButton(symbol: "tray.2", help: L("Use the Staging Area", "使用暂存区"), isActive: active, size: 11.5) {
+            store.setStagingArea(!active)
+        }
+    }
+}
+
 /// The tick in front of a row of the Changes list.
 struct CommitCheckbox: View {
     var state: Inclusion
@@ -58,6 +69,7 @@ struct CommitPanel: View {
         let merging = operation == .merge
         let amend = project.amend && operation == nil
         let canCommit = (merging ? project.status.conflictCount == 0 : ((totals.files > 0 || amend) && operation == nil)) && !project.isCommitting
+            && (!project.usesStagingArea || (project.isStaging && !store.isApplyingEdit))
             && !project.commitMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         // The list keeps at least a few rows.
         let ceiling = max(Settings.commitBoxRange.lowerBound, min(Settings.commitBoxRange.upperBound, Double(columnHeight) - 220))
@@ -66,7 +78,9 @@ struct CommitPanel: View {
                     Text(merging ? (staging ? L("Finishing the merge: what is staged", "完成合并：提交暂存区里的内容")
                                             : L("Finishing the merge: what it brought, plus the ticked files", "完成合并：合并带来的改动，加上勾选的文件"))
                                  : amend ? amendSummary(included: totals.files, partial: partial)
-                                 : staging ? stagedSummary(totals.files)
+                                 : staging ? (project.commitsUnstaged(amend: amend) && totals.files > 0
+                                    ? L("\(totals.files) working-tree files to commit", "将提交工作区中的 \(totals.files) 个文件")
+                                    : stagedSummary(totals.files))
                                  : L("\(totals.files) of \(project.changes.count) files to commit", "将提交 \(totals.files) / \(project.changes.count) 个文件")
                                    + (partial == 0 ? "" : L(" · \(partial) in part", " · \(partial) 个部分提交")))
                         .font(.ui(size: 11))
@@ -90,7 +104,8 @@ struct CommitPanel: View {
                                         requestedAt: store.commitFocusRequestedAt,
                                         onSubmit: { store.commitAsUsual() },
                                         onCancel: { store.focusList() },
-                                        onFocusChange: { editing = $0 })
+                                        onFocusChange: { editing = $0 },
+                                        historyRoot: project.url)
                         .padding(.horizontal, 4)
                         .padding(.top, 5)
                         .frame(maxHeight: .infinity)
@@ -275,6 +290,10 @@ struct CommitPanel: View {
                                            : L("Replace the last commit (⌘↩)", "替换上一次提交 (⌘↩)")
         }
         if project.commitMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return L("Write a commit message first", "先写提交说明") }
+        if project.commitsUnstaged(amend: amend) {
+            return store.settings.commitThenPush ? L("Commit working-tree changes, then push (⌘↩)", "提交工作区改动，然后推送 (⌘↩)")
+                : L("Commit working-tree changes (⌘↩)", "提交工作区改动 (⌘↩)")
+        }
         if store.settings.commitThenPush {
             return project.isStaging ? L("Commit what is staged, then push (⌘↩)", "提交暂存区里的内容，然后推送 (⌘↩)")
                                      : L("Commit the ticked files, then push (⌘↩)", "提交勾选的文件，然后推送 (⌘↩)")
@@ -375,12 +394,14 @@ struct CommitMessageEditor: NSViewRepresentable {
     var onCancel: () -> Void
     var onFocusChange: (Bool) -> Void
     var identifier = "commitMessage"
+    var historyRoot: URL?
 
     final class TextView: NSTextView {
         var placeholder = "" { didSet { needsDisplay = true } }
         var onSubmit: (() -> Void)?
         var onCancel: (() -> Void)?
         var onFocusChange: ((Bool) -> Void)?
+        var onHistoryArrow: ((Bool) -> Bool)?
 
         override func keyDown(with event: NSEvent) {
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
@@ -390,6 +411,10 @@ struct CommitMessageEditor: NSViewRepresentable {
             }
             if event.keyCode == 53, !hasMarkedText() {
                 onCancel?()
+                return
+            }
+            if flags.subtracting([.numericPad, .function, .capsLock]).isEmpty, !hasMarkedText(),
+               event.keyCode == 125 || event.keyCode == 126, onHistoryArrow?(event.keyCode == 125) == true {
                 return
             }
             super.keyDown(with: event)
@@ -436,17 +461,79 @@ struct CommitMessageEditor: NSViewRepresentable {
         }
     }
 
-    final class Coordinator: NSObject, NSTextViewDelegate {
+    @MainActor final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: CommitMessageEditor
         var lastToken = Int.min
+        private var loading: Task<Void, Never>?
+        private var history: History?
+
+        private struct History {
+            let draft: String
+            let caret: NSRange
+            let messages: [String]
+            var index = 0
+        }
 
         init(_ parent: CommitMessageEditor) { self.parent = parent }
 
         func textDidChange(_ notification: Notification) {
             guard let view = notification.object as? NSTextView else { return }
+            resetHistory()
             // Letters an input method is still composing are not the message yet.
             if !view.hasMarkedText(), parent.text != view.string { parent.text = view.string }
             view.needsDisplay = true
+        }
+
+        func resetHistory() {
+            loading?.cancel()
+            loading = nil
+            history = nil
+        }
+
+        func stepHistory(in view: NSTextView, down: Bool) -> Bool {
+            guard let root = parent.historyRoot else { return false }
+            let caret = view.selectedRange()
+            guard caret.length == 0 else { return false }
+            let text = view.string as NSString
+            let before = text.substring(to: caret.location)
+            let after = text.substring(from: caret.location)
+            guard (down ? after : before).rangeOfCharacter(from: .newlines) == nil else { return false }
+            if loading != nil { return true }
+            if var history, view.string == history.messages[history.index] {
+                if down && history.index == 0 {
+                    self.history = nil
+                    show(history.draft, caret: history.caret, in: view)
+                    return true
+                }
+                history.index = down ? history.index - 1 : min(history.index + 1, history.messages.count - 1)
+                self.history = history
+                let message = history.messages[history.index]
+                show(message, caret: NSRange(location: down ? message.utf16.count : 0, length: 0), in: view)
+                return true
+            }
+            history = nil
+            guard !down else { return false }
+            let draft = view.string
+            loading = Task { @MainActor [weak self, weak view] in
+                var messages = await Git.recentCommitMessages(in: root)
+                guard let self, !Task.isCancelled else { return }
+                self.loading = nil
+                guard let view, view.window?.firstResponder === view, !view.hasMarkedText(), self.parent.historyRoot == root,
+                      view.selectedRange() == caret, view.string == draft, self.parent.text == draft else { return }
+                if messages.first == draft { messages.removeFirst() }
+                guard let message = messages.first else { return }
+                self.history = History(draft: draft, caret: caret, messages: messages)
+                self.show(message, caret: NSRange(location: 0, length: 0), in: view)
+            }
+            return true
+        }
+
+        private func show(_ text: String, caret: NSRange, in view: NSTextView) {
+            view.string = text
+            view.setSelectedRange(caret)
+            view.scrollRangeToVisible(caret)
+            view.needsDisplay = true
+            parent.text = text
         }
 
         func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
@@ -476,6 +563,10 @@ struct CommitMessageEditor: NSViewRepresentable {
         let view = TextView()
         view.identifier = NSUserInterfaceItemIdentifier(identifier)
         view.delegate = context.coordinator
+        view.onHistoryArrow = { [weak view, weak coordinator = context.coordinator] down in
+            guard let view else { return false }
+            return coordinator?.stepHistory(in: view, down: down) ?? false
+        }
         view.drawsBackground = false
         view.isRichText = false
         view.importsGraphics = false
@@ -498,6 +589,9 @@ struct CommitMessageEditor: NSViewRepresentable {
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         guard let view = scroll.documentView as? TextView else { return }
+        if context.coordinator.parent.historyRoot != historyRoot || (view.string != text && !view.hasMarkedText()) {
+            context.coordinator.resetHistory()
+        }
         context.coordinator.parent = self
         // Never while an input method composes: replacing the text then threw the composition away, so pinyin typed
         // while the changes refreshed was lost.

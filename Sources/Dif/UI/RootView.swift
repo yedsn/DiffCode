@@ -106,6 +106,8 @@ struct RootView: View {
                             .zIndex(6)
                     }
                 }
+            } else if let folder = store.groupInView, let rect = layout.rect(.list) {
+                GroupPanel(folder: folder).placed(in: rect)
             } else if store.viewer.isStandalone {
                 // A file dropped on an empty window, shown on its own.
                 ViewerPanel(project: nil).placed(in: viewerRect)

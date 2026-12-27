@@ -150,6 +150,51 @@ extension AppStore {
 
     // MARK: Rollback
 
+    func discardUnstaged(_ changes: [FileChange], in project: Project) {
+        func comparable(_ change: FileChange) -> FileChange {
+            var value = change
+            value.additions = nil
+            value.deletions = nil
+            value.conflict = nil
+            return value
+        }
+        let targets = Git.stagingEntries(changes.filter { $0.stage != .staged }).unstaged.filter(WorkingTree.canDiscardUnstaged)
+        guard !isApplyingEdit, !targets.isEmpty else { return }
+        let head = project.status.headOID, branch = project.status.branch
+        lookIntoSubmodules([(project, targets)]) { [weak self] parts, notes in
+            guard let self, let part = parts.first else { return }
+            let targets = part.files
+            let (items, hidden) = DialogRequest.files(targets)
+            var message = L("Unstaged changes will be discarded. Staged changes are kept. ⌘Z takes this back.",
+                            "将放弃未暂存的更改，已暂存的内容会保留。可以用 ⌘Z 撤销。")
+            if targets.contains(where: { $0.kind == .untracked || $0.worktreeState == "A" }) {
+                message += " " + (project.isRemote ? L("New files are kept for undo until DiffCode closes.", "新增文件会保留到 DiffCode 关闭，期间可以撤销。")
+                    : L("New files go to the Trash.", "新增文件会移到废纸篓。"))
+            }
+            for note in notes { message += "\n\n" + note }
+            let title = L("Discard changes in \(targets.count) files?", "放弃 \(targets.count) 个文件的更改？")
+            self.ask(DialogRequest(style: .destructive, symbol: "arrow.uturn.backward", title: title,
+                                   message: message, items: items, hiddenCount: hidden,
+                                   confirmTitle: L("Discard Changes", "放弃更改"), onConfirm: { [weak self] in
+                guard let self, !self.isApplyingEdit, self.viewer.saveEdits() else { return }
+                let summary = L("Discarded changes in \(targets.count) files", "已放弃 \(targets.count) 个文件的更改")
+                self.perform([(project, {
+                    await self.trackingWork?.value
+                    let root = project.url
+                    let current = try await Git.status(in: root, gitDirectory: project.gitDirectory, staging: true)
+                    let fresh = Set(current.unstaged.map(comparable))
+                    guard head == current.headOID, branch == current.branch, targets.allSatisfy({ fresh.contains(comparable($0)) }) else {
+                        throw WorkingTree.Failure(message: L("The repository changed during confirmation. Review its changes and try again.",
+                                                              "确认期间仓库状态发生了变化，请检查变更列表后重试。"))
+                    }
+                    let (record, failure) = try await WorkingTree.discardUnstaged(targets, in: root)
+                    if record.entries.isEmpty && record.submodules.isEmpty, let failure { throw failure }
+                    return Outcome(record: record, summary: summary, failure: failure)
+                })], failure: L("Could not discard changes", "放弃更改失败"), summary: summary)
+            }))
+        }
+    }
+
     func rollback(_ changes: [FileChange], in project: Project, confirm: Bool = true) {
         let targets = changes.filter(Self.canRollback)
         guard !targets.isEmpty else { return }

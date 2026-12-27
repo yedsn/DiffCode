@@ -454,6 +454,16 @@ final class Project: Identifiable {
 
     var includedChanges: [FileChange] { changes.filter(isIncluded) }
 
+    func commitsUnstaged(amend: Bool) -> Bool {
+        isStaging && !amend && status.operation == nil && status.conflictCount == 0
+            && !status.split.contains { $0.stage == .staged }
+    }
+
+    func commitCandidates(amend: Bool) -> [FileChange] {
+        if usesStagingArea && !isStaging { return [] }
+        return commitsUnstaged(amend: amend) ? status.changes.filter(WorkingTree.canCommitUnstaged) : includedChanges
+    }
+
     /// What the next commit takes, for the line over its message.
     struct CommitTotals {
         var files = 0, partial = 0, added = 0, deleted = 0
@@ -462,7 +472,7 @@ final class Project: Identifiable {
     var commitTotals: CommitTotals {
         let staging = isStaging, excludedLines = excludedLines
         var totals = CommitTotals()
-        for change in changes where isIncluded(change) {
+        for change in commitCandidates(amend: amend) {
             totals.files += 1
             totals.added += change.additions ?? 0
             totals.deleted += change.deletions ?? 0

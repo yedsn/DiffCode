@@ -98,7 +98,8 @@ extension AppStore {
             commitGroup()
             return
         }
-        guard let project = currentProject, !project.isCommitting else { return }
+        guard let project = currentProject, !project.isCommitting,
+              !project.usesStagingArea || (project.isStaging && !isApplyingEdit) else { return }
         if let operation = project.status.operation {
             guard operation == .merge else {
                 showToast(L("A \(operation.command) is in progress · Continue it above the list", "正在进行 \(operation.command) · 请用列表上方的“继续”"))
@@ -112,8 +113,9 @@ extension AppStore {
             return
         }
         let message = project.commitMessage
-        let targets = project.includedChanges
         let amend = project.amend
+        let targets = project.commitCandidates(amend: amend)
+        let unstaged = project.commitsUnstaged(amend: amend)
         guard !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             showToast(L("Write a commit message first", "先写提交说明"))
             focusCommitMessage()
@@ -131,7 +133,7 @@ extension AppStore {
             defer { project.isCommitting = false }
             do {
                 let draft = project.amendDraft
-                let (result, partial) = try await self.commitTicked(in: project, message: message, amend: amend)
+                let (result, partial) = try await self.commitTicked(in: project, message: message, amend: amend, unstaged: unstaged)
                 if amend {
                     project.amend = false
                     project.amendPushedTo = []
@@ -160,12 +162,15 @@ extension AppStore {
 
     /// Commits the ticked files of `project` (lines left out of a file stay out), then brings its lists up to date.
     /// Returns the commit and how many files went in part.
-    func commitTicked(in project: Project, message: String, amend: Bool) async throws -> (WorkingTree.CommitResult, Int) {
+    func commitTicked(in project: Project, message: String, amend: Bool, unstaged: Bool = false) async throws -> (WorkingTree.CommitResult, Int) {
+        let staging = project.isStaging
         // A file just ticked is being added to git: the commit waits for it, rather than racing it for the index.
         await trackingWork?.value
-        if project.isStaging {
+        if staging || unstaged {
             // The staging-area mode (#35): what the index has, as `git commit` takes it.
-            let result = try await WorkingTree.commitIndex(message: message, amend: amend, in: project.url)
+            let result = unstaged
+                ? try await WorkingTree.commitUnstaged(message: message, in: project.url, gitDirectory: project.gitDirectory)
+                : try await WorkingTree.commitIndex(message: message, amend: amend, in: project.url)
             project.lastCommit = result
             dropStagingUndo(for: project)
             afterHistoryChanged(project)
