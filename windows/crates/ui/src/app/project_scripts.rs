@@ -89,6 +89,7 @@ pub struct ScriptRun {
 #[derive(Clone, Debug, PartialEq)]
 struct Launch {
     shell: Shell,
+    input: Option<String>,
     /// The arguments go on the command line as they are, for `cmd.exe`.
     raw_args: bool,
     /// The shell that comes after the script as the script's own child rather than in its place, by its process's name:
@@ -100,7 +101,7 @@ struct Launch {
 
 impl Launch {
     fn new(program: impl Into<String>, args: Vec<String>, kind: ShellKind) -> Launch {
-        Launch { shell: Shell { program: program.into(), args, kind }, raw_args: false, then: None, then_once_over: false }
+        Launch { shell: Shell { program: program.into(), args, kind }, input: None, raw_args: false, then: None, then_once_over: false }
     }
 }
 
@@ -130,6 +131,13 @@ fn launch(run: &Run, dir: &Path, usual: &Shell, banner: &str) -> Result<Launch, 
         Run::Command(command) => Job::Command(command.clone()),
         Run::Vscode { command, .. } => {
             super::vscode_launch::check_directory(&command.directory)?;
+            if ssh::location(dir).is_none() && wsl::location(dir).is_none() && usual.accepts_terminal_input()
+                && !command.line.chars().any(|character| character.is_ascii_control())
+            {
+                let mut launch = Launch::new(usual.program.clone(), usual.args.clone(), usual.kind);
+                launch.input = Some(command.line.clone());
+                return Ok(launch);
+            }
             Job::Command(command.line.clone())
         }
         Run::File { path, first_line } if Place::of(dir) == Place::Unix => match script::file_line(path, first_line) {
@@ -402,6 +410,7 @@ impl App {
             if let Some(session) = terminal.and_then(|id| self.terminals.session_mut(id)) {
                 session.process_name = launch.shell.name();
                 session.shell = launch.shell;
+                session.start_command = launch.input;
                 session.raw_args = launch.raw_args;
                 (session.then, session.then_once_over) = (launch.then, launch.then_once_over);
                 session.name = Some(name);
@@ -883,6 +892,66 @@ mod tests {
         let again = run(&mut app, 1, &second_directory);
         assert_eq!(tab(&app, again), second_tab, "an idle tab is reused in the updated directory");
         assert!(app.terminals.session(saved).is_some(), "the saved script keeps its own tab");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn vscode_run_can_be_recalled_after_an_interrupt() {
+        use crate::input::{Key, Modifiers};
+        use crate::terminal::{key_bytes, TermMode};
+
+        let dir = tempfile::tempdir().unwrap();
+        let usual = shell("/bin/bash", &["--noprofile", "--norc", "-i"], ShellKind::Posix);
+        let line = "echo ran >> runs; /bin/sleep 30";
+        let run = Run::Vscode {
+            command: super::super::vscode_launch::Command { line: line.into(), directory: dir.path().into() },
+            occurrence: 1,
+        };
+        let launch = launch(&run, dir.path(), &usual, "").unwrap();
+        assert_eq!(launch.shell, usual);
+        assert_eq!(launch.input.as_deref(), Some(line));
+
+        let mut app = app(dir.path());
+        let mut platform = Desk::default();
+        app.terminals.scripts_to_run.push(ScriptRun {
+            launch, name: "Dev".into(), script: run.script("Dev"), project: 1, directory: dir.path().into(),
+        });
+        app.start_scripts(&mut platform);
+        let id = app.terminals.sessions[0].id;
+        app.terminals.sessions[0].start(80, 24, (8.0, 16.0));
+        let ran = |count| std::fs::read_to_string(dir.path().join("runs")).is_ok_and(|output| output.lines().count() == count);
+        let wait = |app: &mut App, condition: &dyn Fn(&Session) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                app.drain_terminal_events();
+                let session = app.terminals.session(id).expect("interactive shell exited");
+                if condition(session) {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "timed out waiting for the interactive shell");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !ran(1) {
+            app.drain_terminal_events();
+            app.poll_terminals(&mut platform);
+            assert!(Instant::now() < deadline, "launch command did not run");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        app.terminals.session(id).unwrap().write_input(vec![3]);
+        wait(&mut app, &|session| {
+            use alacritty_terminal::index::{Column, Line, Point};
+            let screen = session.term.lock().bounds_to_string(Point::new(Line(0), Column(0)), Point::new(Line(23), Column(79)));
+            screen.contains("^C") && screen.lines().any(|line| line.trim_end().ends_with(['$', '#']))
+        });
+        let session = app.terminals.session(id).unwrap();
+        let mode = session.mode() & TermMode::APP_CURSOR;
+        session.write_input(key_bytes(Key::Up, Modifiers::default(), mode).unwrap());
+        session.write_input(vec![b'\r']);
+        wait(&mut app, &|_| ran(2));
+        app.terminals.terminate_all();
     }
 
     /// Run again, a script takes the tab of its last run once that is over and nothing else runs there, and only then (#153).

@@ -1,3 +1,4 @@
+import SwiftTerm
 import XCTest
 @testable import DifKit
 
@@ -37,6 +38,59 @@ final class ProjectScriptsTests: XCTestCase {
         XCTAssertEqual(try rows[1].command.get().directory.path, root.path)
         XCTAssertThrowsError(try rows[2].command.get())
         XCTAssertThrowsError(try rows[3].command.get())
+    }
+
+    @MainActor func testVSCodeRunCanBeRecalledAfterInterruptAndNormalExit() async throws {
+        let store = AppStore(single: SingleRepository(folder: folder, roots: [], inRepository: false))
+        let project = Project(url: folder)
+        let child = folder.appendingPathComponent("sub folder", isDirectory: true)
+        try FileManager.default.createDirectory(at: child, withIntermediateDirectories: true)
+        store.projects = [project]
+        store.selectedProjectID = project.id
+        store.settings.terminalShell = "/bin/zsh -f -i"
+        defer { store.terminals.terminateAll() }
+
+        func waitFor(_ condition: () -> Bool) async throws {
+            for _ in 0..<200 {
+                if condition() { return }
+                try await Task.sleep(for: .milliseconds(25))
+            }
+            XCTFail("Timed out waiting for the terminal")
+        }
+
+        let count = child.appendingPathComponent("runs")
+        let line = "echo ran >> runs; /bin/sleep 30"
+        let config = VSCodeLaunch.Configuration(name: "dev", occurrence: 1, command: .success(.init(line: line, directory: child)))
+        store.runLaunchConfiguration(config, in: project)
+        try await waitFor { store.terminals.shown(in: project) != nil }
+        let session = try XCTUnwrap(store.terminals.shown(in: project))
+        let terminal = session.view.getTerminal()
+        session.startIfNeeded()
+        try await waitFor { session.hasForegroundJob && FileManager.default.fileExists(atPath: count.path) }
+
+        session.view.send(txt: "\u{3}")
+        try await waitFor { !session.hasForegroundJob && terminal.bracketedPasteMode }
+        session.view.send(txt: terminal.applicationCursor ? "\u{1B}OA" : "\u{1B}[A")
+        session.view.send(txt: "\r")
+        try await waitFor { (try? String(contentsOf: count, encoding: .utf8)) == "ran\nran\n" }
+        XCTAssertFalse(session.hasEnded)
+
+        session.view.send(txt: "\u{3}")
+        try await waitFor { !session.hasForegroundJob && terminal.bracketedPasteMode }
+        let short = VSCodeLaunch.Configuration(name: "short", occurrence: 1,
+                                               command: .success(.init(line: "echo done >> runs", directory: child)))
+        store.runLaunchConfiguration(short, in: project)
+        try await waitFor { store.terminals.shown(in: project)?.displayTitle == "short" }
+        let finished = try XCTUnwrap(store.terminals.shown(in: project))
+        finished.startIfNeeded()
+        let finishedTerminal = finished.view.getTerminal()
+        try await waitFor {
+            finishedTerminal.bracketedPasteMode && (try? String(contentsOf: count, encoding: .utf8)) == "ran\nran\ndone\n"
+        }
+        finished.view.send(txt: finishedTerminal.applicationCursor ? "\u{1B}OA" : "\u{1B}[A")
+        finished.view.send(txt: "\r")
+        try await waitFor { (try? String(contentsOf: count, encoding: .utf8)) == "ran\nran\ndone\ndone\n" }
+        XCTAssertFalse(finished.hasEnded)
     }
 
     // MARK: Files

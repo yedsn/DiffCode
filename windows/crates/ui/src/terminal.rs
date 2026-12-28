@@ -101,6 +101,20 @@ pub fn set_chosen_shell(command: Option<&str>) {
 }
 
 impl Shell {
+    /// Whether the configured command starts a shell that can read an initial command at its prompt.
+    pub fn accepts_terminal_input(&self) -> bool {
+        let name = self.name().to_ascii_lowercase();
+        let allowed: &[&str] = match self.kind {
+            ShellKind::PowerShell => &["-nologo", "-noprofile", "-noexit"],
+            ShellKind::Cmd => &["/d", "/q", "/e:on", "/e:off", "/v:on", "/v:off"],
+            ShellKind::Posix if ["bash", "zsh", "fish"].contains(&name.as_str()) => {
+                &["-l", "--login", "-i", "--interactive", "-li", "-il", "-f", "--no-config", "--noprofile", "--norc"]
+            }
+            ShellKind::Posix => return false,
+        };
+        self.args.iter().all(|arg| allowed.iter().any(|flag| arg.eq_ignore_ascii_case(flag)))
+    }
+
     /// The shell a terminal in a folder of this computer runs: the one chosen in Settings (#92), else the usual one.
     pub fn default_shell() -> Shell {
         let chosen = CHOSEN.lock().ok().and_then(|c| c.clone());
@@ -381,6 +395,10 @@ pub struct Session {
     pub link_pressed: bool,
     /// Typed in before the shell started; sent once it has.
     pub pending_input: String,
+    /// The Run panel's command, to be submitted at the shell's first prompt.
+    pub start_command: Option<String>,
+    last_output: Option<Instant>,
+    command_sent: Option<(Instant, bool)>,
     /// An input method's composition, shown at the cursor until it is committed.
     pub preedit: String,
     /// Wheel movement not yet worth a whole line.
@@ -446,6 +464,9 @@ impl Session {
             selecting: false,
             link_pressed: false,
             pending_input: String::new(),
+            start_command: None,
+            last_output: None,
+            command_sent: None,
             preedit: String::new(),
             wheel_rest: 0.0,
             scrollbar_grab: None,
@@ -488,10 +509,34 @@ impl Session {
     }
 
     /// Output arrived from the program.
-    pub fn printed(&self) {
+    pub fn printed(&mut self) {
+        let now = Instant::now();
+        if self.start_command.is_some() {
+            self.last_output = Some(now);
+        }
         let mut activity = self.activity.get();
-        activity.printed(Instant::now());
+        activity.printed(now);
         self.activity.set(activity);
+    }
+
+    pub fn submit_start_command(&mut self, now: Instant) {
+        if self.is_busy || self.has_ended || self.notifier.is_none()
+            || !self.last_output.is_some_and(|at| now.saturating_duration_since(at) >= Duration::from_millis(150))
+        {
+            return;
+        }
+        // A shell may print startup messages or redraw its prompt in several writes.
+        let term = self.term.lock();
+        let bracketed = term.mode().contains(TermMode::BRACKETED_PASTE);
+        if term.grid().cursor.point.column.0 == 0 && !bracketed {
+            return;
+        }
+        drop(term);
+        let Some(command) = self.start_command.take() else { return };
+        let mut bytes = paste_bytes(&command, bracketed);
+        bytes.push(b'\r');
+        self.command_sent = Some((now, bracketed));
+        self.write_input(bytes);
     }
 
     fn poke(&self) {
@@ -521,6 +566,10 @@ impl Session {
     pub fn can_run_again(&self) -> bool {
         if self.has_ended {
             return true;
+        }
+        if let Some((sent, bracketed)) = self.command_sent {
+            return !self.is_busy && sent.elapsed() >= Duration::from_millis(500)
+                && (!bracketed || self.mode().contains(TermMode::BRACKETED_PASTE));
         }
         if !self.script_is_over {
             // PowerShell and the command prompt drop the rest of the line at Ctrl+C, the word that the script is over with it.
@@ -573,7 +622,17 @@ impl Session {
         self.is_started = true;
         self.started_at = Instant::now();
         self.resize_grid(columns, lines);
-        let directory = if self.directory.is_dir() { self.directory.clone() } else { home_dir() };
+        let directory = if self.directory.is_dir() {
+            self.directory.clone()
+        } else if self.start_command.is_some() {
+            self.has_ended = true;
+            let directory = self.directory.display();
+            let message = lf!("Working directory is unavailable: {directory}", "工作目录不可用：{directory}");
+            self.feed(format!("{message}\r\n").as_bytes());
+            return;
+        } else {
+            home_dir()
+        };
         let mut env = std::collections::HashMap::new();
         env.insert("TERM".to_string(), "xterm-256color".to_string());
         env.insert("COLORTERM".to_string(), "truecolor".to_string());

@@ -101,7 +101,8 @@ extension AppStore {
 
     func runLaunchConfiguration(_ configuration: VSCodeLaunch.Configuration, in project: Project) {
         guard case .success(let command) = configuration.command else { return }
-        run("vscode \(configuration.id)", named: configuration.name, banner: command.line, in: project, directory: command.directory) { shell in
+        run("vscode \(configuration.id)", named: configuration.name, banner: command.line, in: project,
+            directory: command.directory, terminalInput: command.line) { shell in
             if let target = command.directory.sshTarget {
                 return ScriptCommand.remoteLine(command: command.line, target: target, directory: command.directory.remotePath)
             }
@@ -110,6 +111,7 @@ extension AppStore {
     }
 
     private func run(_ script: String, named name: String, banner: String, in project: Project, directory: URL? = nil,
+                     terminalInput: String? = nil,
                      line: @escaping (Shell.Launch) -> String) {
         // What was typed goes to the file first: it may be the script, or what the script builds.
         guard canRunScripts(in: project), viewer.saveEdits() else { return }
@@ -123,7 +125,12 @@ extension AppStore {
                 return
             }
             if project.id != self.selectedProjectID { self.select(project) }
-            let start = TerminalStart(line: line(Shell.launch(self.settings.terminalShell)), banner: "$ " + banner, name: name, script: script)
+            let shell = Shell.launch(self.settings.terminalShell)
+            var start = TerminalStart(line: line(shell), banner: "$ " + banner, name: name, script: script)
+            if let terminalInput, directory?.isSSH == false, shell.acceptsTerminalInput,
+               terminalInput.utf8.allSatisfy({ $0 >= 32 && $0 != 127 }) {
+                start.input = terminalInput
+            }
             self.terminals.run(start, in: project, directory: directory)
         }
     }

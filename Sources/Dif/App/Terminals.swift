@@ -28,6 +28,12 @@ enum Shell {
         var login: Bool
         var name: String { (executable as NSString).lastPathComponent }
 
+        var acceptsTerminalInput: Bool {
+            ["bash", "zsh", "fish"].contains(name.lowercased()) && arguments.allSatisfy {
+                ["-l", "--login", "-i", "--interactive", "-li", "-il", "-f", "--no-config", "--noprofile", "--norc"].contains($0)
+            }
+        }
+
         /// The words `PTYProcess` starts it with, its name first.
         var argv: [String] { [login ? "-" + name : name] + arguments }
         /// The words `exec` takes it back with after a command, as `sh` would read them (`-l` for a login shell).
@@ -653,8 +659,7 @@ final class DifTerminalView: TerminalView, @preconcurrency TerminalViewDelegate 
 
 // MARK: - Session
 
-/// A command a terminal runs first, before the user's shell takes over in the same pane (an AI review, #35; a project's
-/// script, #121).
+/// What a terminal runs when opened from the Run panel, for an AI review, or for a project script.
 struct TerminalStart {
     /// Run by `/bin/sh -c`; it ends by starting the user's shell in its place.
     var line: String
@@ -664,6 +669,8 @@ struct TerminalStart {
     var name: String?
     /// Which script it is: run again, it takes the tab of a run that is over (#153).
     var script: String?
+    /// A Run configuration to submit to the interactive shell instead of running the startup line.
+    var input: String? = nil
 }
 
 /// Whether a program is at work, told from what it prints: an agent waiting for its next task keeps running, but goes
@@ -728,6 +735,8 @@ final class TerminalSession: Identifiable {
     @ObservationIgnored private var cursor: TerminalCursor
     @ObservationIgnored private var cursorWatch = TerminalCursorWatch()
     @ObservationIgnored private let start: TerminalStart?
+    @ObservationIgnored private var pendingCommand: String?
+    @ObservationIgnored private var commandIsReady = false
     /// The script the tab was opened for is over: what ran it says so.
     @ObservationIgnored private var scriptIsOver = false
     /// Something was typed since then.
@@ -741,6 +750,7 @@ final class TerminalSession: Identifiable {
         self.cursor = cursor
         self.directory = directory
         self.start = start
+        pendingCommand = start?.input
         launch = Shell.launch(shell)
         processName = directory.isSSH ? Shell.name : launch.name
         view = DifTerminalView(frame: NSRect(x: 0, y: 0, width: 720, height: 260))
@@ -830,6 +840,11 @@ final class TerminalSession: Identifiable {
         view.getTerminal().changeHistorySize(TerminalManager.scrollbackLines)
         var isDirectory: ObjCBool = false
         let exists = !directory.isSSH && FileManager.default.fileExists(atPath: directory.path, isDirectory: &isDirectory) && isDirectory.boolValue
+        if pendingCommand != nil, !exists {
+            hasEnded = true
+            view.feed(text: VSCodeLaunch.unavailableDirectory(directory).message + "\r\n")
+            return
+        }
         let start = exists ? directory.path : NSHomeDirectory()
         let spawned: PTYProcess?
         if self.start == nil, let target = directory.sshTarget {
@@ -838,7 +853,7 @@ final class TerminalSession: Identifiable {
             let remote = SSH.terminalCommand(in: directory.remotePath, on: target)
             spawned = PTYProcess.spawn(executable: "/usr/bin/ssh", arguments: ["ssh"] + SSH.configArguments + ["-t"] + target.arguments + [remote],
                                        environment: Shell.environment(directory: start), directory: start, size: view.windowSize)
-        } else if let first = self.start {
+        } else if let first = self.start, first.input == nil {
             view.feed(text: "\u{1B}[2m" + first.banner + "\u{1B}[0m\r\n\r\n")
             // The command finds its tools on the login shell's PATH, as git hooks do; the shell after it sets up its own.
             var environment = Shell.environment(directory: start)
@@ -859,8 +874,10 @@ final class TerminalSession: Identifiable {
             return
         }
         pty.onData = { [weak self] bytes in
-            self?.show(bytes)
-            self?.printed()
+            guard let self else { return }
+            self.show(bytes)
+            self.updateRunCommand()
+            self.printed()
         }
         self.pty = pty
         startedAt = Date()
@@ -871,6 +888,17 @@ final class TerminalSession: Identifiable {
         source.setEventHandler { [weak self] in self?.shellExited(pid) }
         source.activate()
         exitSource = source
+    }
+
+    private func updateRunCommand() {
+        guard start?.input != nil, let pty, pty.foregroundGroup == pty.pid, pty.isEditingLine else { return }
+        if let command = pendingCommand {
+            pendingCommand = nil
+            let bracketed = view.getTerminal().bracketedPasteMode
+            view.send(txt: bracketed ? "\u{1B}[200~" + command + "\u{1B}[201~\r" : command + "\r")
+        } else {
+            commandIsReady = true
+        }
     }
 
     private func couldNotStart() {
@@ -926,6 +954,8 @@ final class TerminalSession: Identifiable {
     /// Refreshes `processName`, `isBusy` and `isWorking` from the terminal's foreground process group and its output.
     func pollForeground() {
         view.refreshScroller()
+        // Some shells print their prompt before switching the PTY into line-editing mode.
+        if pendingCommand != nil { updateRunCommand() }
         guard !hasEnded, let pty, let foreground = pty.foregroundGroup else { return }
         let busy = foreground != pty.pid
         var buffer = [CChar](repeating: 0, count: 256)
@@ -948,6 +978,9 @@ final class TerminalSession: Identifiable {
     /// SSH, where that is out of sight, only one nothing was typed in since will do.
     func canRunAgain(_ script: String) -> Bool {
         guard start?.script == script else { return false }
+        if start?.input != nil, let pty {
+            return commandIsReady && pty.foregroundGroup == pty.pid && pty.isEditingLine
+        }
         return hasEnded || (scriptIsOver && (directory.isSSH ? !isUsedSince : !hasForegroundJob))
     }
 

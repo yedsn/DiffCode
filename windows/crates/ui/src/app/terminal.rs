@@ -19,6 +19,7 @@ use crate::ui::Id;
 
 /// The running program's name is checked this often while a terminal is on screen.
 const POLL: Duration = Duration::from_millis(1500);
+const START_COMMAND_POLL: Duration = Duration::from_millis(150);
 /// How long the panel takes to fill the window, and to go back.
 pub const MAXIMIZE_SECS: f32 = 0.26;
 
@@ -947,7 +948,7 @@ impl App {
                 }
                 // Sent after output: what the program prints tells whether it is at work.
                 TermEvent::Wakeup => {
-                    if let Some(s) = self.terminals.session(id) {
+                    if let Some(s) = self.terminals.session_mut(id) {
                         s.printed();
                     }
                 }
@@ -976,8 +977,10 @@ impl App {
     /// Which program each tab is running, checked while the terminal panel is on screen or a command's end is waited for (#134).
     pub fn poll_terminals(&mut self, platform: &mut dyn Platform) {
         let now = Instant::now();
+        let starting = self.terminals.sessions.iter().any(|s| s.is_started && !s.has_ended && s.start_command.is_some());
         let every = match self.terminals.visible {
             _ if self.terminals.sessions.is_empty() => None,
+            _ if starting => Some(START_COMMAND_POLL),
             true => Some(POLL),
             false => self.watches_commands(now).then_some(super::command_watch::POLL_APART),
         };
@@ -990,6 +993,9 @@ impl App {
         }
         self.terminals.next_poll = Some(now + every);
         self.check_terminals(platform);
+        for session in self.terminals.sessions.iter_mut().filter(|s| s.start_command.is_some()) {
+            session.submit_start_command(now);
+        }
         self.read_commands(self.window_active, now);
     }
 

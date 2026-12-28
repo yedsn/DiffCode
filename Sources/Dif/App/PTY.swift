@@ -219,6 +219,12 @@ final class PTYProcess: @unchecked Sendable {
         return group > 0 ? group : nil
     }
 
+    /// Interactive shell editors read keys directly, after the shell has loaded its startup files.
+    var isEditingLine: Bool {
+        var settings = termios()
+        return descriptor >= 0 && tcgetattr(descriptor, &settings) == 0 && settings.c_lflag & tcflag_t(ICANON) == 0
+    }
+
     /// Stops reading and gives the terminal up. Whatever still has it open is hung up on by the kernel.
     func close() {
         lock.lock()
