@@ -211,6 +211,7 @@ final class Project: Identifiable {
     }
     /// Every selected row of the Changes list, for commands that act on several files. Includes `selectedChangeID`.
     var selectedChangeIDs: Set<String> = []
+    var conflictRevealToken = 0
     var collapsed: Set<String> = []
     var filter = ""
 

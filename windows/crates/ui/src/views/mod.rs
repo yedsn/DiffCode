@@ -9,6 +9,7 @@ mod dialog;
 mod file_tree;
 mod folder_comparison;
 mod git_graph;
+mod git_status_bar;
 mod menu;
 mod popups;
 mod project_rail;
@@ -69,7 +70,7 @@ pub fn root(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform) {
         if caption {
             caption::caption_buttons(app, ui, platform);
         }
-        toast(app, ui);
+        toast(app, ui, 0.0);
         vs.end_frame();
         app.views = vs;
         return;
@@ -84,17 +85,19 @@ pub fn root(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform) {
         if caption {
             caption::caption_buttons(app, ui, platform);
         }
-        toast(app, ui);
+        toast(app, ui, 0.0);
         vs.end_frame();
         app.views = vs;
         return;
     }
-    let content = Rect::new(bounds.x + rail, bounds.y + app.tabs_height, (bounds.w - rail).max(0.0), (bounds.h - app.tabs_height).max(0.0));
+    let status_h = git_status_bar::height(ui).min(bounds.h);
+    let status = Rect::new(bounds.x, bounds.bottom() - status_h, bounds.w, status_h);
+    let content = Rect::new(bounds.x + rail, bounds.y + app.tabs_height, (bounds.w - rail).max(0.0), (bounds.h - app.tabs_height - status_h).max(0.0));
     if tabs {
         project_tabs::tab_bar(app, &mut vs, ui, platform, Rect::new(bounds.x, bounds.y, bounds.w, app.tabs_height), caption_w);
     }
     if rail > 0.0 {
-        project_rail::rail(app, ui, platform, Rect::new(bounds.x, bounds.y, rail, bounds.h));
+        project_rail::rail(app, ui, platform, Rect::new(bounds.x, bounds.y, rail, bounds.h - status_h));
     }
 
     // The parts that show, where the floor plan puts them (#43).
@@ -168,6 +171,7 @@ pub fn root(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform) {
         terminal_panel::terminal_panel(app, ui, platform, rect, project, preset.terminal_column(), at_top, growing);
     }
 
+    git_status_bar::draw(app, ui, status);
     project_tabs::all_projects(app, &mut vs, ui, platform);
     popups::popups(app, &mut vs, ui, platform);
     layout_switches::picker(app, ui);
@@ -175,7 +179,7 @@ pub fn root(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform) {
     if caption {
         caption::caption_buttons(app, ui, platform);
     }
-    toast(app, ui);
+    toast(app, ui, status_h);
     if app.drop_targeted {
         // Over a terminal, the paths are typed there: that terminal lights up. Anywhere else they are added as projects.
         let mouse = ui.mouse();
@@ -196,7 +200,7 @@ pub fn root(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform) {
 }
 
 /// The capsule at the bottom. Only a toast with a button takes clicks; a plain one never gets in the way.
-fn toast(app: &mut App, ui: &mut Ui) {
+fn toast(app: &mut App, ui: &mut Ui, bottom_inset: f32) {
     let Some(toast) = &app.toast else { return };
     let t = ui.theme;
     let text_font = t.font_w(12.5, Weight::Medium);
@@ -208,7 +212,7 @@ fn toast(app: &mut App, ui: &mut Ui) {
     let pad = t.s(14.0);
     let h = t.s(32.0);
     let w = pad * 2.0 + text_w + action_w;
-    let rect = Rect::new((bounds.w - w) / 2.0, bounds.bottom() - t.s(28.0) - h, w, h).snapped(ui.painter.scale());
+    let rect = Rect::new((bounds.w - w) / 2.0, bounds.bottom() - bottom_inset - t.s(28.0) - h, w, h).snapped(ui.painter.scale());
     let text = toast.text.clone();
     let action_title = toast.action.as_ref().map(|a| a.title.clone());
     let mut fire = false;

@@ -33,6 +33,8 @@ pub enum QuickOpenMode {
     Recent,
     /// The branches and tags to compare the working tree with (Compare with Branch…).
     Branches,
+    /// The status bar's local and remote branch picker.
+    Checkout,
     /// The stash list.
     Stashes,
     /// The branches to merge into the current one (Git ▸ Merge…, #133).
@@ -44,7 +46,7 @@ pub enum QuickOpenMode {
 impl QuickOpenMode {
     /// A picker of branches, rather than of files or actions.
     fn lists_branches(self) -> bool {
-        matches!(self, QuickOpenMode::Branches | QuickOpenMode::Merge | QuickOpenMode::RemoteBranches)
+        matches!(self, QuickOpenMode::Branches | QuickOpenMode::Checkout | QuickOpenMode::Merge | QuickOpenMode::RemoteBranches)
     }
 }
 
@@ -88,6 +90,7 @@ pub struct QuickOpen {
     /// What a remote branch is picked for, and the project it is in, which need not be the one shown (#143).
     pub remote_use: RemoteBranchUse,
     pub remote_project: Option<ProjectId>,
+    pub(super) checkout_project: Option<ProjectId>,
     remotes: Vec<String>,
 }
 
@@ -108,6 +111,7 @@ impl Default for QuickOpen {
             merge_target: String::new(),
             remote_use: RemoteBranchUse::Pull,
             remote_project: None,
+            checkout_project: None,
             remotes: Vec::new(),
         }
     }
@@ -152,8 +156,16 @@ pub fn merge_candidates(refs: Vec<GitRef>, favorites: &HashMap<String, bool>) ->
 
 impl App {
     pub fn show_quick_open(&mut self, scope: QuickOpenMode) {
+        let checkout_project = match scope {
+            QuickOpenMode::Checkout => {
+                let Some(project) = self.git_status_project() else { return };
+                Some(project.id)
+            }
+            _ => None,
+        };
         let q = &mut self.quick_open;
         q.scope = scope;
+        q.checkout_project = checkout_project;
         // Like the IDE, reopening keeps the previous query selected so typing replaces it.
         if !matches!(scope, QuickOpenMode::All | QuickOpenMode::Files) {
             q.field.set_text("");
@@ -325,7 +337,11 @@ impl App {
     /// tags; and, once something is typed that names none of them, that text as a commit.
     fn update_branches(&mut self, text: &str) {
         let scope = self.quick_open.scope;
-        let owner = if scope == QuickOpenMode::RemoteBranches { self.quick_open.remote_project } else { self.selected };
+        let owner = match scope {
+            QuickOpenMode::RemoteBranches => self.quick_open.remote_project,
+            QuickOpenMode::Checkout => self.checkout_project(),
+            _ => self.selected,
+        };
         let Some(url) = owner.and_then(|id| self.project(id)).map(|p| p.url.clone()) else {
             self.set_quick_items(Vec::new(), 0);
             return;
@@ -340,7 +356,9 @@ impl App {
                     (history::refs(&url).unwrap_or_default(), remotes)
                 },
                 move |app: &mut App, (refs, remotes): (Vec<GitRef>, Vec<String>)| {
-                    if app.quick_open.generation != generation || !app.quick_open.scope.lists_branches() {
+                    if app.quick_open.generation != generation || app.quick_open.scope != scope
+                        || (scope == QuickOpenMode::Checkout && (app.popup != Some(Popup::QuickOpen) || app.checkout_project() != owner))
+                    {
                         return;
                     }
                     app.quick_open.remotes = remotes;
@@ -361,7 +379,7 @@ impl App {
                 RefKind::Remote => 1,
                 RefKind::Tag => 2,
             };
-            let mut sorted: Vec<(usize, GitRef)> = refs.into_iter().enumerate().collect();
+            let mut sorted: Vec<(usize, GitRef)> = refs.into_iter().filter(|r| scope != QuickOpenMode::Checkout || r.kind != RefKind::Tag).enumerate().collect();
             sorted.sort_by(|(ia, a), (ib, b)| b.is_head.cmp(&a.is_head).then(rank(a.kind).cmp(&rank(b.kind))).then(ia.cmp(ib)));
             sorted.into_iter().map(|(_, r)| r).collect()
         };
@@ -385,13 +403,17 @@ impl App {
                 .into_iter()
                 .filter_map(|m| by_name.get(&m.path).map(|r| QuickItem::Ref { r: r.clone(), positions: m.positions }))
                 .collect();
-            if !for_remote && !by_name.contains_key(text) && !text.starts_with('-') {
+            if !for_remote && scope != QuickOpenMode::Checkout && !by_name.contains_key(text) && !text.starts_with('-') {
                 list.push(QuickItem::Revision(text.to_string()));
             }
             list.extend(new);
             list
         };
         self.set_quick_items(list, 0);
+    }
+
+    pub(crate) fn checkout_project(&self) -> Option<ProjectId> {
+        self.git_status_project().map(|p| p.id).filter(|id| Some(*id) == self.quick_open.checkout_project)
     }
 
     /// The stash list, newest first, under Stash Changes… while there is something to stash.
@@ -471,6 +493,11 @@ impl App {
                 if let Some(id) = self.selected {
                     self.run_script(&script, id);
                 }
+            }
+            QuickItem::Ref { r, .. } if self.quick_open.scope == QuickOpenMode::Checkout => {
+                let Some(id) = self.checkout_project().filter(|_| self.popup == Some(Popup::QuickOpen)) else { return };
+                self.dismiss_popup(true);
+                if !r.is_head { self.checkout(r, id); }
             }
             QuickItem::Ref { r, .. } if self.quick_open.scope == QuickOpenMode::Merge => {
                 self.dismiss_popup(true);
@@ -851,6 +878,41 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         panic!("it did not settle");
+    }
+
+    #[test]
+    fn git_status_picker_binds_results_and_checkout_to_the_repository() {
+        use crate::app::project::Project;
+        use crate::app::settings::Settings;
+
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        git_out(&repo, &["init", "-q", "-b", "main"]);
+        git_out(&repo, &["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "Initial"]);
+        git_out(&repo, &["branch", "feature/local"]);
+        git_out(&repo, &["tag", "feature/tag"]);
+        git_out(&repo, &["update-ref", "refs/remotes/origin/feature/remote", "HEAD"]);
+        let mut app = App::new(Settings::load(&temp.path().join("settings.ini")));
+        let mut main = Project::new(1, repo.clone());
+        main.has_loaded = true;
+        app.projects = vec![main, Project::new(2, temp.path().join("other"))];
+        app.selected = Some(1);
+
+        app.show_quick_open(QuickOpenMode::Checkout);
+        app.select(2);
+        assert_eq!(app.popup, None);
+        app.select(1);
+        app.show_quick_open(QuickOpenMode::Checkout);
+        settle(&mut app, |a| !a.quick_open.is_indexing);
+        assert!(matches!(&app.quick_open.items[0], QuickItem::Ref { r, .. } if r.is_head && r.short_name == "main"));
+        assert!(app.quick_open.items.iter().any(|item| matches!(item, QuickItem::Ref { r, .. } if r.short_name == "origin/feature/remote")));
+        assert!(!app.quick_open.items.iter().any(|item| matches!(item, QuickItem::Ref { r, .. } if r.kind == RefKind::Tag)));
+        app.quick_open.field.set_text("feature/local");
+        app.update_quick_open();
+        app.activate_quick_item(None);
+        settle(&mut app, |a| a.current_project().unwrap().status.branch.as_deref() == Some("feature/local"));
+        assert_eq!(git_out(&repo, &["branch", "--show-current"]).trim(), "feature/local");
     }
 
     /// What Find Action lists for what was typed: the names on screen, and beside each the English one it was found by.

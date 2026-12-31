@@ -237,6 +237,7 @@ pub struct Project {
     pub selected_change_id: Option<String>,
     /// Every selected row of the Changes list, for commands that act on several files. Includes `selected_change_id`.
     pub selected_change_ids: HashSet<String>,
+    pub reveal_change: bool,
     pub collapsed: HashSet<String>,
     pub filter: crate::text_field::TextField,
 
@@ -448,6 +449,7 @@ impl Project {
             shows_files: false,
             selected_change_id: None,
             selected_change_ids: HashSet::new(),
+            reveal_change: false,
             collapsed: HashSet::new(),
             filter: Default::default(),
             commit_overrides: HashMap::new(),

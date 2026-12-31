@@ -944,7 +944,7 @@ extension AppStore {
         settings.save()
     }
 
-    /// ⌥⌘B: opens the current project's Git graph under its branch in the sidebar, or closes it. The docked one (#165) it
+    /// ⌥⌘B: opens the current project's Git graph, or closes it. The docked one (#165) it
     /// brings the keyboard to, unfolded, and pressed again there folds.
     func toggleGitGraph() {
         if popup == .gitGraph {
@@ -956,24 +956,7 @@ extension AppStore {
             if keyboardRegion == .graph, !graphFolded { setGraphFolded(true) } else { focusDockedGraph() }
             return
         }
-        // With the sidebar hidden the dropdown takes the top left corner.
-        let label = sidebarVisible ? branchLabelFrames[project.id] : nil
-        openGitGraph(for: project, anchor: label.map { CGPoint(x: $0.minX, y: $0.maxY + 4) })
-    }
-
-    /// A click on a project's branch: opens that project's Git graph under it, picking the project, or closes it.
-    func toggleGitGraph(for project: Project, anchor: CGPoint) {
-        if popup == .gitGraph, gitGraph.projectID == project.id {
-            dismissPopup()
-            return
-        }
-        let same = selectedProjectID == project.id
-        if !same { select(project) }
-        if graphDocked {
-            if same { toggleGitGraph() } else { focusDockedGraph() }
-            return
-        }
-        openGitGraph(for: project, anchor: anchor)
+        openGitGraph(for: project)
     }
 
     /// Closes the Git graph, also one waiting under a question (#84): conflicts are resolved in the window.
@@ -986,8 +969,7 @@ extension AppStore {
         }
     }
 
-    private func openGitGraph(for project: Project, anchor: CGPoint?) {
-        gitGraphAnchor = anchor
+    private func openGitGraph(for project: Project) {
         gitGraph.prepare(for: project)
         present(.gitGraph)
     }

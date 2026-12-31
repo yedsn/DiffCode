@@ -198,6 +198,7 @@ struct ChangesList: View {
                                  // A file's row: its tab is kept open (#120), and the diff takes the keyboard.
                                  if row.file != nil { store.pinPreview(); store.focusViewer() } else { toggle(row) }
                              },
+                             revealToken: project.conflictRevealToken,
                              menu: { row in rowMenu(row) },
                              dragURLs: { row in project.existingURLs(store.editTargets(for: row, in: project)) }) { row, selected, _ in
                     ChangeRowView(row: row, showDirectory: store.settings.flatList, inclusion: inclusion(row, listing),

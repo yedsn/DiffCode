@@ -15,7 +15,8 @@ struct RootView: View {
                 // The projects as tabs (#64): the title bar's row, over every part.
                 // Or their pictures (#148): a column at the left edge, beside every part.
                 let tabs = store.tabsHeight, rail = store.railWidth
-                let bounds = CGRect(x: 0, y: 0, width: max(0, proxy.size.width - rail), height: max(0, proxy.size.height - tabs))
+                let height = max(0, proxy.size.height - GitStatusBar.height)
+                let bounds = CGRect(x: 0, y: 0, width: max(0, proxy.size.width - rail), height: max(0, height - tabs))
                 let layout = WindowLayout.solve(store.settings.layout, shown: store.shownRegions, in: bounds,
                                                 sizes: store.settings.layoutSizes, header: store.titlebarHeight + 1)
                 ZStack(alignment: .topLeading) {
@@ -30,8 +31,9 @@ struct RootView: View {
                         ProjectTabRow().frame(height: store.titlebarHeight)
                     }
                     if rail > 0 {
-                        ProjectRailColumn().frame(width: rail)
+                        ProjectRailColumn().frame(width: rail, height: height)
                     }
+                    GitStatusBar().frame(width: proxy.size.width).offset(y: height)
                 }
             }
 
@@ -160,7 +162,7 @@ struct WindowOverlays: View {
                 .padding(.vertical, 8)
                 .background(Capsule().fill(Color.difElevated).shadow(color: .black.opacity(0.3), radius: 12, y: 4))
                 .overlay(Capsule().strokeBorder(Color.difHairline, lineWidth: 1))
-                .padding(.bottom, 28)
+                .padding(.bottom, 28 + (store.isComparisonWindow ? 0 : GitStatusBar.height))
             }
             .transition(.move(edge: .bottom).combined(with: .opacity))
             // Only a toast with a button takes clicks; a plain one never gets in the way of what is under it.

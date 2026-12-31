@@ -846,7 +846,7 @@ fn project_row(
     let marks = project_tree::match_positions(&name, picks.query);
     components::fuzzy_label(ui, name_rect, &name, &marks, 0, t.text, t.font_w(13.0, Weight::Medium), Overflow::Ellipsis);
     let branch_rect = Rect::new(text_x, row.y + t.s(21.0), (right - text_x).max(0.0), t.s(16.0));
-    let label_hit = branch_label(app, ui, id, branch_rect);
+    branch_label(app, ui, id, branch_rect);
 
     if dim {
         // Faded into the sidebar, as the Mac version shows it at half strength.
@@ -855,7 +855,7 @@ fn project_row(
     ui.tooltip(&r, &path);
     // The release that ends a drag of it is not a click.
     let dragged = app.project_drag.as_ref().is_some_and(|d| d.row == r.id);
-    if r.clicked && !label_hit && !arrow_hit && !dragged {
+    if r.clicked && !arrow_hit && !dragged {
         app.click_project_row(&key, picks.shown, ui.mods());
         if picks.focus {
             app.focus_request = Some(ids::projects());
@@ -867,82 +867,23 @@ fn project_row(
     r
 }
 
-/// The branch under a project's name. A click opens that project's branches and commit graph just below it.
-/// Returns whether the pointer is on it (so the row's own click leaves it alone).
-fn branch_label(app: &mut App, ui: &mut Ui, id: ProjectId, rect: Rect) -> bool {
+/// The branch and Git status under a project's name.
+fn branch_label(app: &App, ui: &mut Ui, id: ProjectId, rect: Rect) {
+    let Some(project) = app.project(id) else { return };
     let t = ui.theme;
-    let Some(p) = app.project(id) else { return false };
-    let label = p.branch_label();
-    let activity = p.activity.clone();
-    let (ahead, behind) = (p.status.ahead, p.status.behind);
-    let operation = p.status.operation.map(|o| o.title());
-    let upstream = p.status.upstream.clone();
-    let open = app.popup == Some(Popup::GitGraph) && app.git_graph.project == Some(id);
-
-    // Measure first: the highlight hugs the content.
-    let font = t.font(11.0);
-    let small = t.font_w(10.5, Weight::Medium);
     let icon = t.s(11.0);
     let gap = t.s(3.0);
-    let mut extras: Vec<(String, Color)> = Vec::new();
-    if activity.is_none() {
-        if ahead > 0 {
-            extras.push((format!("↑{ahead}"), Color::TRANSPARENT));
-        }
-        if behind > 0 {
-            extras.push((format!("↓{behind}"), Color::TRANSPARENT));
-        }
-    }
-    if let Some(op) = &operation {
-        extras.push((op.clone(), Color::hex(0xF0A030)));
-    }
-    let extras_w: f32 = extras.iter().map(|(s, _)| ui.text_width(s, small).ceil() + gap).sum();
-    let spinner_w = if activity.is_some() { t.s(10.0) + gap } else { 0.0 };
-    let chevron = t.s(9.0);
-    let fixed = icon + gap + spinner_w + extras_w + chevron;
-    let name_w = ui.text_width(&label, font).ceil().min((rect.w - fixed - t.s(8.0)).max(t.s(20.0)));
-    let content_w = fixed + name_w;
-    let hit = Rect::new(rect.x - t.s(4.0), rect.y, content_w + t.s(8.0), rect.h);
-    let r = ui.interact(Id::new("branch-label").with(id), hit);
-    let lit = r.hovered || open;
-    if lit {
-        ui.round(hit.inset_xy(0.0, t.s(0.5)), t.s(4.0), t.text.alpha(0.1));
-    }
-    let color = if lit { t.text } else { t.text2 };
     let cy = rect.center().y;
-    let mut x = rect.x;
-    ui.icon(Icon::Branch, Rect::new(x, cy - icon / 2.0, icon, icon), color);
-    x += icon + gap;
-    ui.label_with(Rect::new(x, rect.y, name_w + 1.0, rect.h), &label, font, color, Align::Left, Overflow::EllipsisMiddle);
-    x += name_w + gap;
-    if activity.is_some() {
-        components::spinner(ui, Point::new(x + t.s(5.0), cy), t.s(5.0), color);
-        x += spinner_w;
+    ui.icon(Icon::Branch, Rect::new(rect.x, cy - icon / 2.0, icon, icon), t.text2);
+    let x = rect.x + icon + gap;
+    let mut label = project.branch_label();
+    if project.status.ahead > 0 { label.push_str(&format!(" ↑{}", project.status.ahead)); }
+    if project.status.behind > 0 { label.push_str(&format!(" ↓{}", project.status.behind)); }
+    if let Some(operation) = project.status.operation {
+        label.push_str(" · ");
+        label.push_str(&operation.title());
     }
-    for (text, c) in &extras {
-        let w = ui.text_width(text, small).ceil();
-        let c = if c.a > 0.0 { *c } else { color };
-        ui.label_with(Rect::new(x, rect.y, w + 1.0, rect.h), text, small, c, Align::Left, Overflow::Clip);
-        x += w + gap;
-    }
-    if lit {
-        ui.icon(Icon::ChevronDown, Rect::new(x, cy - chevron / 2.0, chevron, chevron), color);
-    }
-    app.branch_label_anchors.insert(id, Point::new(hit.x, hit.bottom() + t.s(4.0)));
-
-    let mut tip: Vec<String> = Vec::new();
-    if let Some(a) = &activity {
-        tip.push(a.clone());
-    }
-    if let Some(u) = upstream {
-        tip.push(lf!("Tracking {u}", "跟踪 {u}"));
-    }
-    tip.push(app.tip(l("Branches and commit graph", "分支与提交树"), "git.graph"));
-    ui.tooltip(&r, &tip.join("\n"));
-    if r.clicked {
-        app.toggle_git_graph_for(id, Point::new(hit.x, hit.bottom() + t.s(4.0)));
-    }
-    r.hovered
+    ui.label_with(Rect::new(x, rect.y, (rect.right() - x).max(0.0), rect.h), &label, t.font(11.0), t.text2, Align::Left, Overflow::EllipsisMiddle);
 }
 
 pub(super) fn project_menu(app: &mut App, id: ProjectId, at: Point, has_children: bool, derived: bool, top_level: bool) {

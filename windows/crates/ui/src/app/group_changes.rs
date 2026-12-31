@@ -213,6 +213,9 @@ impl App {
         if members.is_empty() && (!self.is_manual_group(&folder) || !self.settings.groups.contains(&folder)) {
             return;
         }
+        if self.popup == Some(super::Popup::QuickOpen) && self.quick_open.scope == super::search::QuickOpenMode::Checkout {
+            self.dismiss_popup(true);
+        }
         self.project_picks.clear();
         self.unfold_rail_for(&project_tree::key(&folder));
         if self.selected_group.as_ref().map(|g| project_tree::key(g)) != Some(project_tree::key(&folder)) {

@@ -73,6 +73,25 @@ final class MergeConflictTests: XCTestCase {
         DifTests.open(root, staging: staging, for: self)
     }
 
+    @MainActor func testStatusBarRevealsTheConflictInTheWorkingTree() async throws {
+        let (store, project, _) = open()
+        try await settle(store, project) { project.status.conflictCount == 1 }
+        XCTAssertEqual(store.gitStatusProject?.id, project.id)
+        store.setTab(.log)
+        store.listVisible = false
+        project.filter = "does-not-match"
+        if AppEnvironment.hasTerminal { store.terminals.toggleMaximized() }
+
+        store.revealGitOperation(in: project)
+
+        XCTAssertTrue(store.listVisible)
+        XCTAssertFalse(store.terminals.isMaximized)
+        XCTAssertEqual(project.tab, .changes)
+        XCTAssertEqual(project.filter, "")
+        XCTAssertEqual(store.viewer.request?.path, "story.txt")
+        XCTAssertEqual(store.viewer.request?.kind, .conflicted)
+    }
+
     @MainActor func testAFileAddedWithItsMarkersKeepsTheButtons() async throws {
         try git("add", "story.txt")
         try git("reset", "-q", "--", "story.txt")

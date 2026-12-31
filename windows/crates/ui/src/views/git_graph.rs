@@ -43,7 +43,7 @@ const LEAST_COMMITS: f32 = 400.0;
 /// Without this much for the commits beside its least, the branch list goes (unscaled): a docked graph can be narrow.
 const LEAST_BESIDE_BRANCHES: f32 = 260.0;
 
-/// Where the dropdown sits in `window`: under the branch that opened it (`anchor`), at most 940 × 580 (times
+/// Where the dropdown sits in `window`: below its anchor, at most 940 × 580 (times
 /// `scale`), and wider by the commit details when they show (`details`, #77); maximized, over the whole window below
 /// its top bar (`top_bar` tall), with a margin.
 pub fn graph_rect(window: Rect, anchor: Point, maximized: bool, top_bar: f32, scale: f32, details: bool) -> Rect {
@@ -94,8 +94,9 @@ pub fn git_graph(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut 
             app.dismiss_popup(true);
             return;
         }
-        let anchor = app.git_graph.anchor.unwrap_or(Point::new(12.0, 4.0));
         let top_bar = caption::bar_height(ui) + app.tabs_height;
+        let rail = if app.uses_rail() { super::project_rail::width(ui) } else { 0.0 };
+        let anchor = Point::new(rail + t.s(12.0), top_bar + 4.0);
         let rect = graph_rect(window, anchor, app.settings.git_graph_maximized, top_bar, t.scale, app.settings.git_graph_details)
             .snapped(ui.painter.scale());
         components::popup_panel(ui, rect, t.s(12.0));

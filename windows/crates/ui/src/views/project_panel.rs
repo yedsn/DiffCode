@@ -672,6 +672,8 @@ fn changes_list(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut d
         }
         return;
     }
+    let reveal_change = app.project_mut(id).is_some_and(|p| std::mem::take(&mut p.reveal_change));
+    let Some(p) = app.project(id) else { return };
     let list_id = ids::list();
     let key = listing_key(app, id, p.status.version(), &p.collapsed, &p.filter.text);
     let listing = vs.listing(list_id.with(("changes", id)), key, |key| file_listing(p.changes(), key, true));
@@ -695,7 +697,7 @@ fn changes_list(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut d
     let can_edit = !app.is_applying_edit;
     let mut clicks = RowClicks::default();
     let row_h = t.s(24.0);
-    let view = ListView::new(list_id, area, row_h, &listing.ids, selected.as_deref()).multi(&multi).draggable().steady();
+    let view = ListView::new(list_id, area, row_h, &listing.ids, selected.as_deref()).multi(&multi).draggable().steady().center(reveal_change);
     let result = components::list(ui, vs.list(list_id.with(("changes", id))), view, |ui, i, r, selected, _| {
         let row = &rows[i];
         let controls = (!staging_loading).then(|| ChangeControls {

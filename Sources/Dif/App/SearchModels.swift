@@ -10,7 +10,11 @@ final class QuickOpenModel {
     /// `stashes`: the stash list.
     /// `merge`: the branches to merge into the current one (Git ▸ Merge…, #133).
     /// `remoteBranches`: where to push to or pull from (#143).
-    enum Scope: Equatable { case all, files, actions, recent, branches, stashes, merge, remoteBranches }
+    enum Scope: Equatable {
+        case all, files, actions, recent, branches, checkout, stashes, merge, remoteBranches
+
+        var listsBranches: Bool { self == .branches || self == .checkout || self == .merge || self == .remoteBranches }
+    }
 
     enum Item: Identifiable {
         case file(projectID: UUID, path: String, positions: [Int], kind: FileChange.Kind?)
@@ -60,18 +64,24 @@ final class QuickOpenModel {
     /// What a remote branch is picked for, and the project it is in, which need not be the one shown (#143).
     var remoteUse = RemoteBranchUse.pull
     @ObservationIgnored var remoteProjectID: UUID?
+    @ObservationIgnored private var checkoutProjectID: UUID?
     @ObservationIgnored private var remotes: [String] = []
 
     /// The project whose branches are listed.
     private var branchProject: Project? {
-        scope == .remoteBranches ? remoteProjectID.flatMap { store?.project($0) } : store?.currentProject
+        if scope == .checkout {
+            guard let project = store?.gitStatusProject, project.id == checkoutProjectID else { return nil }
+            return project
+        }
+        return scope == .remoteBranches ? remoteProjectID.flatMap { store?.project($0) } : store?.currentProject
     }
 
     func prepare(scope: Scope) {
         self.scope = scope
+        checkoutProjectID = scope == .checkout ? store?.gitStatusProject?.id : nil
         // Like IntelliJ, reopening keeps the previous query selected so typing replaces it.
-        if scope == .recent || scope == .actions || scope == .branches || scope == .stashes || scope == .merge || scope == .remoteBranches { query = "" }
-        if scope == .branches || scope == .merge || scope == .remoteBranches { refs = nil }
+        if scope == .recent || scope == .actions || scope == .stashes || scope.listsBranches { query = "" }
+        if scope.listsBranches { refs = nil }
         if scope == .stashes { stashList = nil }
         focusToken += 1
         update()
@@ -84,7 +94,7 @@ final class QuickOpenModel {
     }
 
     func cycleScope(_ delta: Int) {
-        guard scope != .branches, scope != .stashes, scope != .merge, scope != .remoteBranches else { return }
+        guard !scope.listsBranches, scope != .stashes else { return }
         let order: [Scope] = [.all, .files, .actions]
         let index = order.firstIndex(of: scope) ?? 0
         setScope(order[(index + delta + order.count) % order.count])
@@ -104,7 +114,7 @@ final class QuickOpenModel {
         guard let store else { return }
         let (text, _) = parse(query)
         let project = store.currentProject
-        if scope == .branches || scope == .merge || scope == .remoteBranches {
+        if scope.listsBranches {
             updateBranches(text, in: branchProject)
             return
         }
@@ -183,7 +193,8 @@ final class QuickOpenModel {
             searchTask = Task { @MainActor [weak self] in
                 let refs = (try? await Git.refs(in: project.url)) ?? []
                 let remotes = self?.scope == .remoteBranches ? await Git.remotes(in: project.url) : []
-                guard let self, !Task.isCancelled, self.scope == .branches || self.scope == .merge || self.scope == .remoteBranches else { return }
+                guard let self, !Task.isCancelled, self.scope.listsBranches, self.branchProject?.id == project.id,
+                      self.scope != .checkout || self.store?.popup == .quickOpen else { return }
                 self.remotes = remotes
                 self.isIndexing = false
                 self.refs = refs
@@ -198,7 +209,7 @@ final class QuickOpenModel {
             sorted = Self.mergeCandidates(refs.filter { $0.kind == .remote }, favorites: store?.settings.branchFavorites[project.url.projectKey] ?? [:])
         } else {
             let order: [GitRef.Kind] = [.local, .remote, .tag]
-            sorted = refs.enumerated().sorted { a, b in
+            sorted = refs.filter { scope != .checkout || $0.kind != .tag }.enumerated().sorted { a, b in
                 if a.element.isHead != b.element.isHead { return a.element.isHead }
                 let ka = order.firstIndex(of: a.element.kind) ?? 0, kb = order.firstIndex(of: b.element.kind) ?? 0
                 return ka != kb ? ka < kb : a.offset < b.offset
@@ -213,7 +224,7 @@ final class QuickOpenModel {
             list = Fuzzy.rank(query: text, in: sorted.map(\.shortName), limit: 80).compactMap { ranked in
                 byName[ranked.path].map { .ref($0, positions: ranked.positions) }
             }
-            if scope != .remoteBranches, byName[text] == nil, !text.hasPrefix("-") { list.append(.revision(text)) }
+            if scope != .remoteBranches, scope != .checkout, byName[text] == nil, !text.hasPrefix("-") { list.append(.revision(text)) }
         }
         if scope == .remoteBranches {
             let new = Self.newRemoteBranches(for: remoteUse, typed: text, existing: Set(sorted.map(\.shortName)), remotes: remotes)
@@ -298,6 +309,10 @@ final class QuickOpenModel {
         case .action(let command, _):
             store.dismissPopup()
             command.action()
+        case .ref(let ref, _) where scope == .checkout:
+            guard store.popup == .quickOpen, let project = branchProject else { return }
+            store.dismissPopup()
+            if !ref.isHead { store.checkout(ref, in: project) }
         case .ref(let ref, _) where scope == .merge:
             store.dismissPopup()
             if let project = store.currentProject { store.merge(ref.name, title: ref.shortName, in: project, options: mergeOptions) }

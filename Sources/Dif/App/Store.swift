@@ -10,7 +10,7 @@ enum Popup: Equatable {
     case outline
     case keymap
     case settings
-    /// Branches and the commit graph, dropped down from the branch button.
+    /// Branches and the commit graph.
     case gitGraph
     /// A question or notice (`AppStore.dialog`).
     case dialog
@@ -44,8 +44,6 @@ final class AppStore {
     let gitGraph = GitGraphModel()
     /// Waits for the keys of a command's new shortcut in the keymap (#74).
     let shortcutRecorder = ShortcutRecorder()
-    /// Where each project's branch sits in the sidebar, in window coordinates: ⌥⌘B opens the graph under it.
-    @ObservationIgnored var branchLabelFrames: [UUID: CGRect] = [:]
     /// Opens a file in the app chosen for the file tree's double-clicks (#104) instead of the system; for tests.
     @ObservationIgnored var treeAppOpener: ((_ file: URL, _ app: URL) -> Void)?
     /// With the projects as tabs (#64): what each tab goes back to when clicked, by its key.
@@ -151,8 +149,6 @@ final class AppStore {
     /// answered.
     var graphUnderDialog = false
     var dialogFocusToken = 4_000_000
-    /// Where the Git graph drops down from (window coordinates, top left); nil puts it under the title bar.
-    var gitGraphAnchor: CGPoint?
     /// Bumped to put the keyboard in the commit message.
     var commitFocusToken = 0
     /// The AI writing commit messages (#35), by the box each is for, while it runs: one for every box that asked (#161).
@@ -1061,6 +1057,9 @@ final class AppStore {
     }
 
     func select(_ project: Project) {
+        if popup == .quickOpen, quickOpen.scope == .checkout, project.id != selectedProjectID || selectedGroup != nil {
+            dismissPopup()
+        }
         // Picked while the work tree selected last time was still to be listed (#166): this one stays.
         let awaited = awaitedSelection
         awaitedSelection = nil
@@ -1748,6 +1747,7 @@ final class AppStore {
     }
 
     func showQuickOpen(_ scope: QuickOpenModel.Scope) {
+        if scope == .checkout, gitStatusProject == nil { return }
         // The window of two texts, or two folders, has commands to find, and no files of a project's.
         if isComparisonWindow, scope != .actions { return }
         guard currentProject != nil || scope == .actions else {

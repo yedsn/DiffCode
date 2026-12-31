@@ -555,7 +555,8 @@ struct KeyboardList<Row: Identifiable, Content: View>: View where Row.ID == Stri
                     anchor = id
                 }
             }
-            .onChange(of: revealToken) { _, _ in
+            .onChange(of: revealToken, initial: true) { old, new in
+                guard old != new || new != 0 else { return }
                 // After this update's layout, so rows that were just revealed can be scrolled to.
                 DispatchQueue.main.async {
                     if let id = selection { reveal(id, proxy, centered: true) }

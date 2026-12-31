@@ -160,8 +160,6 @@ pub struct GitGraph {
     /// The folds were the user's own, kept from before (#131): the branch first seen checked out does not open its
     /// folder; only a later checkout does.
     keep_folds: bool,
-    /// Where the dropdown hangs from (the branch label); None for the top left corner.
-    pub anchor: Option<Point>,
     pub graph_scroll: Scroll,
     pub branch_scroll: Scroll,
     /// Scroll the selected commit into view at the next draw.
@@ -234,7 +232,6 @@ impl Default for GitGraph {
             listing: None,
             revealed_head: None,
             keep_folds: false,
-            anchor: None,
             graph_scroll: Scroll::default(),
             branch_scroll: Scroll::default(),
             reveal: false,
@@ -624,7 +621,7 @@ impl App {
         if self.git_graph.project != Some(id) {
             let g = &mut self.git_graph;
             // The counts go on: what is still being read for the other project must not pass for this one's.
-            let fresh = GitGraph { anchor: g.anchor, generation: g.generation, refs_generation: g.refs_generation, ..GitGraph::default() };
+            let fresh = GitGraph { generation: g.generation, refs_generation: g.refs_generation, ..GitGraph::default() };
             let mut left = std::mem::replace(g, fresh);
             g.project = Some(id);
             g.root = Some(url);
@@ -1229,7 +1226,7 @@ impl App {
         self.settings.save();
     }
 
-    /// Ctrl+Shift+`: opens the current project's Git graph under its branch in the sidebar, or closes it. The docked one
+    /// Ctrl+Shift+`: opens the current project's Git graph, or closes it. The docked one
     /// (#165) it brings the keyboard to, unfolded, and pressed again there folds.
     pub fn toggle_git_graph(&mut self) {
         if self.popup == Some(Popup::GitGraph) {
@@ -1245,29 +1242,10 @@ impl App {
             }
             return;
         }
-        // With the sidebar hidden the dropdown takes the top left corner.
-        let anchor = if self.sidebar_visible { self.branch_label_anchors.get(&id).copied() } else { None };
-        self.open_git_graph(id, anchor);
+        self.open_git_graph(id);
     }
 
-    /// A click on a project's branch: opens that project's Git graph under it, picking the project, or closes it.
-    pub fn toggle_git_graph_for(&mut self, id: ProjectId, anchor: Point) {
-        if self.popup == Some(Popup::GitGraph) && self.git_graph.project == Some(id) {
-            self.dismiss_popup(true);
-            return;
-        }
-        let same = self.selected == Some(id);
-        if !same {
-            self.select(id);
-        }
-        if self.graph_docked() {
-            return if same { self.toggle_git_graph() } else { self.focus_docked_graph() };
-        }
-        self.open_git_graph(id, Some(anchor));
-    }
-
-    fn open_git_graph(&mut self, id: ProjectId, anchor: Option<Point>) {
-        self.git_graph.anchor = anchor;
+    fn open_git_graph(&mut self, id: ProjectId) {
         self.prepare_git_graph(id, true);
         self.present(Popup::GitGraph);
         self.focus_request = Some(super::ids::graph());
@@ -1579,24 +1557,24 @@ mod tests {
     fn each_projects_branches_are_kept_for_the_next_time() {
         let dir = tempfile::tempdir().unwrap();
         let mut app = two_projects(dir.path());
-        app.open_git_graph(1, None);
+        app.open_git_graph(1);
         assert!(local_branches(&app).is_empty(), "never read before");
         wait(&mut app, "shop's branches", |a| local_branches(a) == ["feature/cart", "main"] && a.git_graph.unpushed.len() == 1);
         app.dismiss_popup(true);
-        app.open_git_graph(2, None);
+        app.open_git_graph(2);
         assert!(local_branches(&app).is_empty() && app.git_graph.unpushed.is_empty() && app.git_graph.remote_urls.is_empty());
         wait(&mut app, "blog's branches", |a| local_branches(a) == ["drafts", "main"]);
         app.dismiss_popup(true);
 
         git(&dir.path().join("shop"), &["branch", "search"]);
-        app.open_git_graph(1, None);
+        app.open_git_graph(1);
         assert_eq!(local_branches(&app), ["feature/cart", "main"]);
         let g = &app.git_graph;
         assert!(g.unpushed.len() == 1 && g.remote_urls.contains_key("origin") && g.checked_out.contains("refs/heads/feature/cart"));
         assert!(g.expanded_paths.contains("local:feature"), "open where the current branch is, as when it has just been read");
         wait(&mut app, "the branch made meanwhile", |a| local_branches(a) == ["feature/cart", "main", "search"]);
         app.dismiss_popup(true);
-        app.open_git_graph(2, None);
+        app.open_git_graph(2);
         assert_eq!(local_branches(&app), ["drafts", "main"]);
     }
 
@@ -1606,9 +1584,9 @@ mod tests {
     fn branches_still_being_read_are_for_their_own_project_alone() {
         let dir = tempfile::tempdir().unwrap();
         let mut app = two_projects(dir.path());
-        app.open_git_graph(1, None);
+        app.open_git_graph(1);
         app.dismiss_popup(true);
-        app.open_git_graph(2, None);
+        app.open_git_graph(2);
         for _ in 0..1000 {
             app.tick();
             app.drain_events();
@@ -1620,7 +1598,7 @@ mod tests {
         }
         assert_eq!(local_branches(&app), ["drafts", "main"]);
         app.dismiss_popup(true);
-        app.open_git_graph(1, None);
+        app.open_git_graph(1);
         app.dismiss_popup(true);
         wait(&mut app, "shop's branches, its graph closed", |a| local_branches(a) == ["feature/cart", "main"]);
     }

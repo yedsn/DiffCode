@@ -18,6 +18,7 @@ pub mod edits;
 pub mod file_tree;
 pub mod git_flow;
 pub mod git_graph;
+mod git_status;
 pub mod group_changes;
 mod project_groups;
 pub mod history_actions;
@@ -94,7 +95,7 @@ pub enum Popup {
     Outline,
     Keymap,
     Settings,
-    /// Branches and the commit graph, dropped down from the branch button.
+    /// Branches and the commit graph.
     GitGraph,
     /// A question or notice (`App::dialog`).
     Dialog,
@@ -415,8 +416,6 @@ pub struct App {
     /// The branches of the projects whose graph was open before, the last one at the end (#162).
     read_branches: Vec<(ProjectId, git_graph::ReadBranches)>,
     pub terminals: terminal::Terminals,
-    /// Where each project's branch label sits in the sidebar, for the Git graph to hang from.
-    pub branch_label_anchors: HashMap<ProjectId, Point>,
     /// When Shift was last pressed on its own, for double Shift.
     pub last_shift: Option<Instant>,
     /// A clipboard command picked in a menu, for the canvas to run where the clipboard is.
@@ -567,7 +566,6 @@ impl App {
             git_graph: Default::default(),
             read_branches: Vec::new(),
             terminals: Default::default(),
-            branch_label_anchors: HashMap::new(),
             last_shift: None,
             pending_clipboard: None,
             keymap_filter: Default::default(),
@@ -1934,6 +1932,11 @@ impl App {
     }
 
     pub fn select(&mut self, id: ProjectId) {
+        if self.popup == Some(Popup::QuickOpen) && self.quick_open.scope == search::QuickOpenMode::Checkout
+            && (self.selected != Some(id) || self.selected_group.is_some())
+        {
+            self.dismiss_popup(true);
+        }
         // Picked while the work tree selected last time was still to be listed (#166): this one stays.
         let awaited = self.awaited_selection.take();
         // Chosen from elsewhere (Quick Open, a new repository found): it must be in sight.

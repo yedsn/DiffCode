@@ -493,64 +493,27 @@ struct SidebarView: View {
     }
 }
 
-/// The branch under a project's name. A click opens that project's branches and commit graph just below it.
+/// The branch and Git status under a project's name.
 private struct BranchLabel: View {
     let project: Project
-    @Environment(AppStore.self) private var store
-    @State private var hovering = false
-    @State private var frame: CGRect = .zero
 
     var body: some View {
-        let open = store.popup == .gitGraph && store.gitGraph.projectID == project.id
-        let lit = hovering || open
-        Button {
-            store.toggleGitGraph(for: project, anchor: CGPoint(x: frame.minX, y: frame.maxY + 4))
-        } label: {
-            HStack(spacing: 3) {
-                Image(systemName: "arrow.triangle.branch").font(.ui(size: 9, weight: .semibold))
-                Text(project.branchLabel).font(.ui(size: 11)).lineLimit(1).truncationMode(.middle)
-                if let activity = project.activity {
-                    // A checkout, fetch, pull or push at work.
-                    ProgressView().controlSize(.mini).scaleEffect(0.7).frame(width: UI.s(10), height: UI.s(10))
-                        .help(activity)
-                } else {
-                    // Commits not yet pushed, and not yet pulled.
-                    if project.status.ahead > 0 { Text("↑\(project.status.ahead)").font(.ui(size: 10.5, weight: .medium)).fixedSize() }
-                    if project.status.behind > 0 { Text("↓\(project.status.behind)").font(.ui(size: 10.5, weight: .medium)).fixedSize() }
-                }
-                if let operation = project.status.operation {
-                    Text(operation.title).font(.ui(size: 10.5, weight: .medium)).foregroundStyle(Color.orange).lineLimit(1).fixedSize()
-                }
-                // Always laid out, so nothing moves when it appears.
-                Image(systemName: "chevron.down").font(.ui(size: 7, weight: .bold)).opacity(lit ? 1 : 0)
+        HStack(spacing: 3) {
+            Image(systemName: "arrow.triangle.branch").font(.ui(size: 9, weight: .semibold))
+            Text(project.branchLabel).font(.ui(size: 11)).lineLimit(1).truncationMode(.middle)
+            if project.activity != nil {
+                ProgressView().controlSize(.mini).scaleEffect(0.7).frame(width: UI.s(10), height: UI.s(10))
+            } else {
+                if project.status.ahead > 0 { Text("↑\(project.status.ahead)").fixedSize() }
+                if project.status.behind > 0 { Text("↓\(project.status.behind)").fixedSize() }
             }
-            .foregroundStyle(lit ? Color.difText : Color.difText2)
-            .padding(.horizontal, 4)
-            .padding(.vertical, 1.5)
-            .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(lit ? Color.difText.opacity(0.1) : Color.clear))
-            .contentShape(Rectangle())
+            if let operation = project.status.operation {
+                Text(operation.title).foregroundStyle(Color.orange).lineLimit(1).fixedSize()
+            }
         }
-        .buttonStyle(.plain)
-        // The text stays in line with the project name; only the highlight reaches past it.
-        .padding(.horizontal, -4)
-        .onHover { hovering = $0 }
-        .help(help)
-        .background(GeometryReader { proxy in
-            Color.clear
-                .onAppear { remember(proxy.frame(in: .global)) }
-                .onChange(of: proxy.frame(in: .global)) { _, value in remember(value) }
-        })
-    }
-
-    private var help: String {
-        let tracking = project.status.upstream.map { L("Tracking \($0)", "跟踪 \($0)") }
-        let action = store.tip(L("Branches and commit graph", "分支与提交树"), "git.graph")
-        return [tracking, action].compactMap { $0 }.joined(separator: "\n")
-    }
-
-    private func remember(_ value: CGRect) {
-        frame = value
-        store.branchLabelFrames[project.id] = value
+        .font(.ui(size: 10.5, weight: .medium))
+        .foregroundStyle(Color.difText2)
+        .allowsHitTesting(false)
     }
 }
 

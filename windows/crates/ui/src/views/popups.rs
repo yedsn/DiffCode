@@ -27,6 +27,11 @@ use crate::widgets::{self, icon_button, scroll_area, ButtonKind};
 
 pub fn popups(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn Platform) {
     let Some(popup) = app.popup else { return };
+    let checkout = popup == Popup::QuickOpen && app.quick_open.scope == QuickOpenMode::Checkout;
+    if checkout && app.checkout_project().is_none() {
+        app.dismiss_popup(true);
+        return;
+    }
     match popup {
         Popup::GitGraph => git_graph::git_graph(app, vs, ui, platform),
         Popup::Dialog => {
@@ -43,10 +48,17 @@ pub fn popups(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn
             let t = ui.theme;
             ui.with_layer(layer::POPUP, |ui| {
                 let bounds = ui.bounds();
-                ui.fill(bounds, Color::BLACK.alpha(0.22));
+                ui.fill(bounds, Color::BLACK.alpha(if checkout { 0.06 } else { 0.22 }));
                 let back = ui.block(Id::new("popup-back"), bounds);
                 if back.pressed {
                     app.dismiss_popup(true);
+                    return;
+                }
+                if checkout {
+                    let bottom = bounds.bottom() - super::git_status_bar::height(ui) - t.s(5.0);
+                    let room = Rect::new(bounds.x + t.s(6.0), bounds.y + t.s(8.0), t.s(460.0).min((bounds.w - t.s(12.0)).max(0.0)),
+                                         (bottom - bounds.y - t.s(8.0)).max(0.0));
+                    quick_open(app, ui, platform, room);
                     return;
                 }
                 let width = match popup {
@@ -143,7 +155,8 @@ fn quick_open(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, room: Rec
     // Git ▸ Merge…'s boxes (#133), over the footer.
     let options_h = if app.quick_open.scope == QuickOpenMode::Merge { t.s(34.0) + 1.0 } else { 0.0 };
     let h = (header_h + 1.0 + list_h + 1.0 + footer_h + options_h).min(room.h);
-    let rect = Rect::new(room.x, room.y, room.w, h).snapped(ui.painter.scale());
+    let top = if app.quick_open.scope == QuickOpenMode::Checkout { room.bottom() - h } else { room.y };
+    let rect = Rect::new(room.x, top, room.w, h).snapped(ui.painter.scale());
     panel(ui, rect);
     let scope = app.quick_open.scope;
 
@@ -224,6 +237,7 @@ fn quick_open(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, room: Rec
         QuickOpenMode::Actions => l("Find an action", "查找操作"),
         QuickOpenMode::Recent => l("Recent files", "最近的文件"),
         QuickOpenMode::Branches => l("Compare the working tree with a branch, tag or commit", "将工作区与分支、标签或提交比较"),
+        QuickOpenMode::Checkout => l("Search local and remote branches", "搜索本地和远程分支"),
         QuickOpenMode::Stashes => l("Stashes", "Stash 列表"),
         QuickOpenMode::Merge => l("Pick a branch to merge", "选择要合并的分支"),
         QuickOpenMode::RemoteBranches if app.quick_open.remote_use == RemoteBranchUse::Pull => l("Pick the remote branch to pull", "选择要拉取的远程分支"),
@@ -250,7 +264,8 @@ fn quick_open(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, room: Rec
     let list = Rect::new(rect.x, header.bottom() + 1.0, rect.w, h - header_h - footer_h - options_h - 2.0);
     if n == 0 {
         let text = match scope {
-            QuickOpenMode::Branches | QuickOpenMode::Merge | QuickOpenMode::RemoteBranches if app.quick_open.is_indexing => l("Reading branches…", "正在读取分支…"),
+            QuickOpenMode::Branches | QuickOpenMode::Checkout | QuickOpenMode::Merge | QuickOpenMode::RemoteBranches if app.quick_open.is_indexing => l("Reading branches…", "正在读取分支…"),
+            QuickOpenMode::Checkout => l("No branches found", "没有找到分支"),
             QuickOpenMode::Branches | QuickOpenMode::Merge => l("No branches · type a commit hash", "没有分支 · 可输入提交哈希"),
             QuickOpenMode::RemoteBranches if app.quick_open.remote_use == RemoteBranchUse::Pull => {
                 l("No such remote branch · one made just now shows after a fetch", "没有这个远程分支 · 刚新建的要先获取一次")
@@ -310,6 +325,10 @@ fn quick_open(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, room: Rec
     let mut x = footer.x + t.s(14.0);
     x = hint(ui, x, fcy, "↑↓", &l("Navigate", "选择"));
     let tip = match scope {
+        QuickOpenMode::Checkout => {
+            x = hint(ui, x, fcy, "Enter", &l("Switch branch", "切换分支"));
+            String::new()
+        }
         QuickOpenMode::Merge => {
             x = hint(ui, x, fcy, "Enter", &l("Merge", "合并"));
             l("Or type a tag or a commit", "也可输入标签或提交哈希")

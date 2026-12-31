@@ -148,6 +148,7 @@ extension AppStore {
     func selectGroup(_ folder: String) {
         let members = groupProjects(folder)
         guard !members.isEmpty || (Self.isManualGroup(folder) && projectGroups.contains(folder)) else { return }
+        if popup == .quickOpen, quickOpen.scope == .checkout { dismissPopup() }
         projectPicks.clear()
         unfoldRail(for: folder)
         if selectedGroup != folder {

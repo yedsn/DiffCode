@@ -1,12 +1,12 @@
 import SwiftUI
 
-/// Places the dropdown under the branch that opened it, inside the window, over everything else. A click outside closes it.
+/// Places the Git graph inside the window, over everything else. A click outside closes it.
 struct GitGraphLayer: View {
     @Environment(AppStore.self) private var store
 
     var body: some View {
         GeometryReader { proxy in
-            let anchor = store.gitGraphAnchor ?? CGPoint(x: store.railWidth + (store.sidebarVisible ? 12 : store.trafficLightsRoom), y: store.tabsHeight + store.titlebarHeight + 4)
+            let anchor = CGPoint(x: store.railWidth + (store.sidebarVisible ? 12 : store.trafficLightsRoom), y: store.tabsHeight + store.titlebarHeight + 4)
             let frame = Self.frame(in: proxy.size, anchor: anchor, maximized: store.settings.gitGraphMaximized,
                                    titlebar: store.tabsHeight + store.titlebarHeight, details: store.settings.gitGraphDetails)
             ZStack(alignment: .topLeading) {
@@ -21,7 +21,7 @@ struct GitGraphLayer: View {
         }
     }
 
-    /// Where the dropdown sits in a `window` this big: under the branch that opened it (`anchor`), at most 940 × 580,
+    /// Where the dropdown sits in a `window` this big: below its anchor, at most 940 × 580,
     /// and wider by the commit details when they show (`details`, #77); maximized, over the whole window below the
     /// title bar (`titlebar` tall), with a margin.
     static func frame(in window: CGSize, anchor: CGPoint, maximized: Bool, titlebar: CGFloat, details: Bool = false) -> CGRect {

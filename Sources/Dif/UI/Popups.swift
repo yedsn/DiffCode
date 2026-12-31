@@ -9,6 +9,20 @@ struct PopupLayer: View {
         switch popup {
         case .gitGraph:
             GitGraphLayer()
+        case .quickOpen where store.quickOpen.scope == .checkout:
+            GeometryReader { proxy in
+                ZStack(alignment: .bottomLeading) {
+                    Color.black.opacity(0.06)
+                        .contentShape(Rectangle())
+                        .onTapGesture { store.dismissPopup() }
+                    QuickOpenView()
+                        .frame(width: min(UI.s(460), max(0, proxy.size.width - 12)))
+                        .popupPanel()
+                        .padding(.leading, 6)
+                        .padding(.bottom, GitStatusBar.height + 5)
+                        .padding(.top, 8)
+                }
+            }
         case .dialog:
             if let request = store.dialog {
                 ZStack {
@@ -82,7 +96,7 @@ struct QuickOpenView: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
-                if model.scope != .recent, model.scope != .branches, model.scope != .stashes, model.scope != .merge, model.scope != .remoteBranches {
+                if model.scope != .recent, model.scope != .stashes, !model.scope.listsBranches {
                     HStack(spacing: 2) {
                         ScopeTab(title: L("All", "全部"), isSelected: model.scope == .all) { model.setScope(.all) }
                         ScopeTab(title: L("Files", "文件"), isSelected: model.scope == .files) { model.setScope(.files) }
@@ -115,8 +129,8 @@ struct QuickOpenView: View {
                         }
                         .padding(.vertical, 6)
                     }
-                    .frame(maxHeight: 440)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxHeight: model.scope == .checkout ? min(440, CGFloat(model.items.count) * UI.s(34) + 12) : 440)
+                    .fixedSize(horizontal: false, vertical: model.scope != .checkout)
                     .onChange(of: model.selected) { _, index in
                         if model.items.indices.contains(index) { proxy.scrollTo(model.items[index].id) }
                     }
@@ -137,6 +151,9 @@ struct QuickOpenView: View {
                         .font(.ui(size: 11))
                         .foregroundStyle(Color.difText3)
                         .lineLimit(1)
+                } else if model.scope == .checkout {
+                    Hint(keys: "↩", text: L("Switch branch", "切换分支"))
+                    Spacer()
                 } else if model.scope == .branches {
                     Hint(keys: "↩", text: L("Compare", "比较"))
                     Spacer()
@@ -180,6 +197,7 @@ struct QuickOpenView: View {
         case .actions: return L("Find an action", "查找操作")
         case .recent: return L("Recent files", "最近的文件")
         case .branches: return L("Compare the working tree with a branch, tag or commit", "将工作区与分支、标签或提交比较")
+        case .checkout: return L("Search local and remote branches", "搜索本地和远程分支")
         case .stashes: return L("Stashes", "Stash 列表")
         case .merge: return L("Pick a branch to merge", "选择要合并的分支")
         case .remoteBranches:
@@ -188,6 +206,9 @@ struct QuickOpenView: View {
     }
 
     private func emptyText(_ model: QuickOpenModel) -> String {
+        if model.scope == .checkout {
+            return model.isIndexing ? L("Reading branches…", "正在读取分支…") : L("No branches found", "没有找到分支")
+        }
         if model.scope == .branches || model.scope == .merge {
             return model.isIndexing ? L("Reading branches…", "正在读取分支…") : L("No branches · type a commit hash", "没有分支 · 可输入提交哈希")
         }
