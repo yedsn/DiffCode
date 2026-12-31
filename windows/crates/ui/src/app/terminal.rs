@@ -362,18 +362,16 @@ impl App {
         self.add_terminal(None, crate::core::util::home_dir(), true)
     }
 
-    pub fn rename_terminal_tab(&mut self, session: SessionId) {
-        let Some(tab_id) = self.terminals.tab_of(session).map(|tab| tab.id) else { return };
-        let current = self.terminals.tab(tab_id).and_then(|tab| tab.name.clone()).unwrap_or_default();
-        let mut request = DialogRequest::new(DialogStyle::Info, Icon::Edit, l("Rename Terminal Tab", "重命名终端标签"), l("Rename", "重命名"))
+    pub fn rename_terminal_tab(&mut self, tab_id: TabId) {
+        let Some(tab) = self.terminals.tab(tab_id) else { return };
+        let request = DialogRequest::new(DialogStyle::Info, Icon::Edit, l("Rename Terminal Tab", "重命名终端标签"), l("Rename", "重命名"))
             .message(l("Choose the name shown in the terminal list and header. Leave it empty to use the project or script name.", "设置终端列表和标题栏中显示的名称。留空则恢复为项目名或脚本名。"))
-            .with_input(l("Terminal", "终端"), &current, |_| None);
-        request = request.answer(move |app, answer| {
-            let value = answer.text.trim().to_string();
-            if let Some(tab) = app.terminals.tabs.iter_mut().find(|tab| tab.id == tab_id) {
-                tab.name = (!value.is_empty()).then_some(value);
-            }
-        });
+            .with_input(l("Terminal", "终端"), tab.name.as_deref().unwrap_or_default(), |_| None)
+            .answer(move |app, answer| {
+                if let Some(tab) = app.terminals.tabs.iter_mut().find(|tab| tab.id == tab_id) {
+                    tab.name = (!answer.text.is_empty()).then_some(answer.text);
+                }
+            });
         self.ask(request);
     }
 

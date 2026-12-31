@@ -499,6 +499,41 @@ fn tab_menu(app: &mut App, id: TabId, at: Point) {
     app.open_menu(at, items);
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tab_menu_renames_the_tab_it_was_opened_for() {
+        let mut app = App::new(Default::default());
+        let first = app.open_terminal_home();
+        let second = app.open_terminal_home();
+        let tab = app.terminals.tab_of(first).unwrap().id;
+        let open_rename = |app: &mut App| {
+            tab_menu(app, tab, Point::new(0.0, 0.0));
+            let item = app.menu.take().unwrap().items.into_iter()
+                .find(|item| item.title == l("Rename Terminal Tab…", "重命名终端标签…"))
+                .unwrap();
+            item.action.unwrap()(app);
+        };
+
+        open_rename(&mut app);
+        let input = app.dialog.as_mut().and_then(|dialog| dialog.input.as_mut()).expect("the tab menu opens the rename dialog");
+        input.field.set_text("  Build  ");
+        app.answer_dialog(true);
+        assert_eq!(app.terminal_title(app.terminals.session(first).unwrap()), "Build");
+        assert!(app.terminals.tab_of(second).unwrap().name.is_none());
+        assert_eq!(app.shown_terminal(), Some(second));
+
+        open_rename(&mut app);
+        let input = app.dialog.as_mut().unwrap().input.as_mut().unwrap();
+        assert_eq!(input.field.text, "Build");
+        input.field.set_text(" ");
+        app.answer_dialog(true);
+        assert!(app.terminals.tab(tab).unwrap().name.is_none());
+    }
+}
+
 /// How far into its breath a light is: 1 bright, 0 dim, about every 2.4 seconds.
 fn breath() -> f32 {
     static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
