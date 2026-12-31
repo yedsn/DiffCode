@@ -65,6 +65,7 @@ extension AppStore {
         guard settings.projectPlace != place else { return }
         settings.projectPlace = place
         settings.save()
+        updateDormancy()
     }
 
     /// The tabs: the blocks not set aside, then those that are, each in the list's order.

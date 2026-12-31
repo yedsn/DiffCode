@@ -37,6 +37,7 @@ pub mod project_names;
 pub mod project_order;
 pub mod project_folding;
 pub mod project_picks;
+pub(crate) mod project_pinning;
 pub mod project_scripts;
 pub mod project_tabs;
 pub mod project_tree;
@@ -673,6 +674,7 @@ impl App {
                 self.install(path);
             }
         }
+        self.save_clean_pinned_projects();
         let last = if self.single.is_some() { None } else { self.settings.selected_project.clone() };
         // A work tree was selected: it is listed once its repository has been asked for its work trees.
         if last.as_ref().is_some_and(|l| !self.projects.iter().any(|p| same_path(&p.url, l))) {
@@ -823,6 +825,7 @@ impl App {
         // Only what is still listed, so the setting does not grow with every folder ever collapsed.
         self.settings.collapsed.retain(|c| listed.contains(&project_tree::key(c)));
         self.settings.inactive.retain(|c| listed.contains(&project_tree::key(c)));
+        self.clean_pinned_projects();
         self.settings.save();
     }
 
@@ -1310,7 +1313,7 @@ impl App {
     /// A work tree git lists is watched and asked for its status only while its row is in sight or it is selected:
     /// an agent can leave dozens behind, and each would cost a watcher and a `git status` at every change.
     fn update_dormancy(&mut self) {
-        let visible: Vec<ProjectId> = self
+        let mut visible: HashSet<ProjectId> = self
             .visible_project_lines()
             .iter()
             .filter_map(|line| match line {
@@ -1318,6 +1321,9 @@ impl App {
                 project_tree::Line::Group { .. } => None,
             })
             .collect();
+        let pinned = self.pinned_project_indices();
+        let owners: HashSet<_> = pinned.into_iter().map(|index| self.projects[index].id).collect();
+        visible.extend(self.projects.iter().filter(|p| p.worktree_of.is_some_and(|id| owners.contains(&id))).map(|p| p.id));
         let selected = self.selected;
         for p in self.projects.iter_mut().filter(|p| p.is_derived) {
             let dormant = !visible.contains(&p.id) && Some(p.id) != selected;
@@ -1388,6 +1394,8 @@ impl App {
                     let owner = app.projects.iter().find(|p| p.worktree_of.is_none() && same_path(&p.url, &first.path)).map(|p| p.id);
                     if let Some(p) = app.project_mut(id).filter(|_| remote && owner.is_some()) {
                         p.worktree_of = owner;
+                        app.save_clean_pinned_projects();
+                        app.update_dormancy();
                     }
                     return;
                 }
@@ -1422,9 +1430,12 @@ impl App {
                     let awaited = app.awaited_selection.as_ref().is_some_and(|a| same_path(a, &path));
                     let worktree = app.install_dormant(path, id);
                     if awaited {
-                        app.select(worktree);
+                        let visible_in_pins = app.shows_pinned_projects()
+                            && app.project(id).is_some_and(|p| app.is_pinned_project(&p.url));
+                        app.select_project(worktree, !visible_in_pins);
                     }
                 }
+                app.save_clean_pinned_projects();
                 app.update_dormancy();
             },
         );
@@ -1932,6 +1943,14 @@ impl App {
     }
 
     pub fn select(&mut self, id: ProjectId) {
+        self.select_project(id, true);
+    }
+
+    pub fn select_pinned_entry(&mut self, id: ProjectId) {
+        self.select_project(id, false);
+    }
+
+    fn select_project(&mut self, id: ProjectId, reveal_in_tree: bool) {
         if self.popup == Some(Popup::QuickOpen) && self.quick_open.scope == search::QuickOpenMode::Checkout
             && (self.selected != Some(id) || self.selected_group.is_some())
         {
@@ -1940,7 +1959,7 @@ impl App {
         // Picked while the work tree selected last time was still to be listed (#166): this one stays.
         let awaited = self.awaited_selection.take();
         // Chosen from elsewhere (Quick Open, a new repository found): it must be in sight.
-        if let Some(index) = self.projects.iter().position(|p| p.id == id) {
+        if let Some(index) = reveal_in_tree.then(|| self.projects.iter().position(|p| p.id == id)).flatten() {
             let keys = self.project_keys();
             let ancestors = project_tree::ancestors(index, &self.project_parents());
             let top = ancestors.last().copied().unwrap_or(index);
@@ -2008,6 +2027,10 @@ impl App {
     }
 
     fn project_did_refresh(&mut self, id: ProjectId) {
+        if self.project(id).is_some_and(|p| self.is_pinned_project(&p.url) && !project_pinning::can_pin(p)) {
+            self.save_clean_pinned_projects();
+            self.update_dormancy();
+        }
         self.sync_worktrees(id, false);
         if Some(id) != self.selected {
             return;
@@ -3736,6 +3759,7 @@ pub struct ProjectDrag {
     /// Where it would go now: before this project (None: the end of its part), and whether below the divider.
     pub before: Option<ProjectId>,
     pub aside: bool,
+    pub pinned: bool,
 }
 
 #[cfg(test)]

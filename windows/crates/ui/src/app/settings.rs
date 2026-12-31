@@ -570,6 +570,7 @@ pub struct Settings {
     pub removed: Vec<PathBuf>,
     /// Projects and groups set aside below the sidebar's divider, as less used (#64), and whether they are folded away.
     pub inactive: Vec<PathBuf>,
+    pub pinned_projects: Vec<String>,
     pub inactive_folded: bool,
     /// Whether the column of pictures shows them too (#177): its own, folded away until asked for.
     pub rail_less_used: bool,
@@ -661,7 +662,7 @@ fn values<'a>(groups: &'a [(String, Vec<String>)], key: &str) -> &'a [String] {
 }
 
 /// What a window of one folder's repositories never writes.
-const MAIN_WINDOW_KEYS: [&str; 12] = [
+const MAIN_WINDOW_KEYS: [&str; 13] = [
     "project",
     "selectedProject",
     "collapsed",
@@ -670,6 +671,7 @@ const MAIN_WINDOW_KEYS: [&str; 12] = [
     "groupMember",
     "removed",
     "inactive",
+    "pinnedProject",
     "inactiveFolded",
     "railLessUsed",
     "window",
@@ -743,6 +745,7 @@ impl Default for Settings {
             tree_open_app: None,
             terminal_visible: false,
             inactive: Vec::new(),
+            pinned_projects: Vec::new(),
             inactive_folded: false,
             rail_less_used: false,
             project_place: ProjectPlace::List,
@@ -844,6 +847,7 @@ impl Settings {
                 }
                 "removed" => s.removed.push(PathBuf::from(v)),
                 "inactive" => s.inactive.push(PathBuf::from(v)),
+                "pinnedProject" => s.pinned_projects.push(v.to_string()),
                 "recentAction" => s.recent_actions.push(v.to_string()),
                 "shortcut" => {
                     let (id, keys) = v.split_once(' ').unwrap_or((v, ""));
@@ -1220,6 +1224,9 @@ impl Settings {
         }
         for p in &self.inactive {
             put("inactive", p.display().to_string());
+        }
+        for key in &self.pinned_projects {
+            put("pinnedProject", key.clone());
         }
         put("inactiveFolded", self.inactive_folded.to_string());
         put("railLessUsed", self.rail_less_used.to_string());
