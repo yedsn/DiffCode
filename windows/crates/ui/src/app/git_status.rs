@@ -13,15 +13,20 @@ impl App {
     }
 
     pub(crate) fn git_status_sync_items(&self, id: ProjectId) -> Vec<MenuItem> {
-        let Some(project) = self.git_status_project().filter(|p| p.id == id && p.activity.is_none()) else { return Vec::new() };
+        let Some(project) = self.git_status_project().filter(|p| p.id == id) else { return Vec::new() };
         let status = &project.status;
-        let can_push = status.branch.is_some();
+        let busy = project.activity.is_some();
+        let can_push = !busy && status.branch.is_some();
         let can_pull = can_push && status.operation.is_none();
         let same = move |app: &App| app.git_status_project().is_some_and(|p| p.id == id && p.activity.is_none());
         vec![
-            MenuItem::new(l("Fetch", "获取远程更新"), move |app| { if same(app) { app.fetch_project(id); } }),
+            MenuItem::new(l("Fetch", "获取远程更新"), move |app| { if same(app) { app.fetch_project(id); } }).disabled(busy),
             MenuItem::new(l("Update Project (Pull)…", "更新项目 (拉取)…"), move |app| { if same(app) { app.ask_to_pull(None, id); } }).disabled(!can_pull),
             MenuItem::new(l("Push…", "推送…"), move |app| { if same(app) { app.push_project(id); } }).disabled(!can_push),
+            MenuItem::separator(),
+            MenuItem::new(l("Branches and Git Graph…", "分支与 Git 树…"), move |app| {
+                if app.git_status_project().is_some_and(|p| p.id == id) { app.toggle_git_graph(); }
+            }),
         ]
     }
 
@@ -70,7 +75,14 @@ mod tests {
         app.selected = Some(1);
         app.list_visible = false;
         app.terminals.maximized = true;
-        assert_eq!(app.git_status_sync_items(1).len(), 3);
+        let items = app.git_status_sync_items(1);
+        assert_eq!(items.len(), 5);
+        assert!(items[3].separator && items[4].enabled);
+        app.project_mut(1).unwrap().activity = Some("Fetching".into());
+        let items = app.git_status_sync_items(1);
+        assert!(items[..3].iter().all(|item| !item.enabled));
+        assert!(items[4].enabled);
+        app.project_mut(1).unwrap().activity = None;
         assert!(app.git_status_sync_items(2).is_empty());
         assert!(!app.jobs.busy());
 
