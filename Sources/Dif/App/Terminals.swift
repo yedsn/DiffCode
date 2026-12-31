@@ -825,11 +825,13 @@ final class TerminalSession: Identifiable {
         MonospaceFonts.font(family: family, size: size)
     }
 
-    var displayTitle: String { start?.name ?? (title.isEmpty ? processName : title) }
+    var scriptName: String? { start?.name }
 
-    /// What the tab was opened for (a script's name), or what the program says it is doing, when that adds something to
-    /// its name.
-    var subtitle: String { start?.name ?? (title == processName ? "" : title) }
+    /// The foreground program and any extra detail it reports.
+    var processDetail: String {
+        guard !title.isEmpty, title != processName, title != scriptName else { return processName }
+        return "\(processName) · \(title)"
+    }
 
     /// Launches the shell. Called once the view has its real size, so the first prompt is laid out for it.
     func startIfNeeded() {
@@ -1112,6 +1114,10 @@ final class TerminalManager {
     var focused: TerminalSession? { focusedID.flatMap(session) }
 
     func session(_ id: UUID) -> TerminalSession? { sessions.first { $0.id == id } }
+
+    func title(for session: TerminalSession) -> String {
+        session.scriptName ?? session.projectID.flatMap { store?.project($0)?.name } ?? L("Home", "主目录")
+    }
 
     func tab(_ id: TerminalTab.ID) -> TerminalTab? { openTabs.first { $0.id == id } }
 

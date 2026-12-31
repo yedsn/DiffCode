@@ -219,6 +219,11 @@ pub fn tab_key(key: crate::input::Key, mods: crate::input::Modifiers) -> Option<
 }
 
 impl App {
+    pub(crate) fn terminal_title(&self, session: &Session) -> String {
+        session.name.as_deref().or_else(|| session.project.and_then(|id| self.project(id)).map(|p| p.name.as_str()))
+            .map_or_else(|| l("Home", "主目录"), str::to_owned)
+    }
+
     pub fn has_terminal(&self) -> bool {
         true
     }

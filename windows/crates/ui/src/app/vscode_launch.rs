@@ -314,7 +314,8 @@ mod tests {
         app.start_scripts(&mut Desk::default());
         assert_eq!(app.terminals.sessions.len(), 1);
         let terminal = &app.terminals.sessions[0];
-        assert_eq!((terminal.display_title(), terminal.directory.as_path()), ("Two", second.as_path()));
+        assert_eq!(app.terminal_title(terminal), "Two");
+        assert_eq!(terminal.directory, second);
 
         app.settings.groups.push(temp.path().to_path_buf());
         app.selected_group = Some(temp.path().to_path_buf());

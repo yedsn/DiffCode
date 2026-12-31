@@ -126,11 +126,12 @@ struct TerminalPanel: View {
                     .lineLimit(1)
                     .fixedSize()
                 if let shown = store.terminals.shown(in: project) {
-                    Text(shown.subtitle.isEmpty ? shown.processName : "\(shown.processName) · \(shown.subtitle)")
+                    Text(store.terminals.title(for: shown))
                         .font(.ui(size: 11.5))
                         .foregroundStyle(Color.difText3)
                         .lineLimit(1)
                         .truncationMode(.middle)
+                        .help(shown.processDetail)
                     TerminalCloseButton(session: shown)
                 }
             }
@@ -174,6 +175,7 @@ private struct TerminalHeader<Buttons: View>: View {
     let session: TerminalSession?
     var isFocused: Bool
     @ViewBuilder var buttons: Buttons
+    @Environment(AppStore.self) private var store
 
     static var height: CGFloat { UI.s(26) }
 
@@ -191,18 +193,17 @@ private struct TerminalHeader<Buttons: View>: View {
                     }
                 }
                 .frame(width: 6, height: 6)
-                Text(session.processName)
+                Text(store.terminals.title(for: session))
                     .font(.ui(size: 11.5, weight: isFocused ? .semibold : .medium))
                     .foregroundStyle(isFocused ? Color.difText : Color.difText2)
                     .lineLimit(1)
-                    .fixedSize()
-                if !session.subtitle.isEmpty {
-                    Text(session.subtitle)
-                        .font(.ui(size: 11))
-                        .foregroundStyle(Color.difText3)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
+                    .truncationMode(.middle)
+                    .layoutPriority(1)
+                Text(session.processDetail)
+                    .font(.ui(size: 11))
+                    .foregroundStyle(Color.difText3)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
             }
             Spacer(minLength: 4)
             if let session {
@@ -330,6 +331,7 @@ private struct TerminalTabRow: View {
 
     var body: some View {
         let project = session.projectID.flatMap { store.project($0) }
+        let title = store.terminals.title(for: session)
         // The light and the mark speak for every pane.
         let panes = store.terminals.panes(of: tab)
         let waiting = panes.contains(where: \.needsAttention)
@@ -352,12 +354,12 @@ private struct TerminalTabRow: View {
                 }
             if !compact {
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(name(project))
+                    Text(title)
                         .font(.ui(size: 12, weight: isShown ? .semibold : .medium))
                         .foregroundStyle(isShown ? Color.difText : Color.difText2)
                         .lineLimit(1)
                         .truncationMode(.middle)
-                    Text(session.subtitle.isEmpty ? session.processName : "\(session.processName) · \(session.subtitle)")
+                    Text(session.processDetail)
                         .font(.ui(size: 11))
                         .foregroundStyle(Color.difText3)
                         .lineLimit(1)
@@ -388,7 +390,7 @@ private struct TerminalTabRow: View {
         .contentShape(Rectangle())
         .onTapGesture { store.terminals.select(tab) }
         .onHover { hovering = $0 }
-        .help(compact || panes.count > 1 ? "\(name(project)) · \(panes.map(\.processName).joined(separator: ", "))\n\(session.directory.path)"
+        .help(compact || panes.count > 1 ? "\(title) · \(panes.map(\.processName).joined(separator: ", "))\n\(session.directory.path)"
                                          : session.directory.path)
         .contextMenu {
             Button(L("New Tab Here", "在这里新建标签")) {
@@ -401,12 +403,6 @@ private struct TerminalTabRow: View {
             Divider()
             Button(L("Close Terminal Tab", "关闭终端标签")) { store.terminals.close(tab) }
         }
-    }
-
-    /// The project's name, with the folder the tab was opened in when that is not the project's own.
-    private func name(_ project: Project?) -> String {
-        guard let project else { return L("Home", "主目录") }
-        return session.directory.projectKey == project.key ? project.name : "\(project.name) › \(session.directory.lastPathComponent)"
     }
 
     @ViewBuilder private func icon(_ project: Project?) -> some View {

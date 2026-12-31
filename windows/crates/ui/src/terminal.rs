@@ -584,25 +584,12 @@ impl Session {
         !self.is_busy && !(hidden && self.used_since.get())
     }
 
-    pub fn display_title(&self) -> &str {
-        if let Some(name) = &self.name {
-            name
-        } else if self.title.is_empty() {
-            &self.process_name
-        } else {
-            &self.title
+    /// The foreground program and any extra detail it reports.
+    pub fn process_detail(&self) -> String {
+        if self.title.is_empty() || self.title == self.process_name || self.name.as_deref() == Some(self.title.as_str()) {
+            return self.process_name.clone();
         }
-    }
-
-    /// What the program says it is doing, when that adds something to its name; a script's tab keeps the script's name.
-    pub fn subtitle(&self) -> &str {
-        if let Some(name) = &self.name {
-            name
-        } else if self.title == self.process_name {
-            ""
-        } else {
-            &self.title
-        }
+        format!("{} · {}", self.process_name, self.title)
     }
 
     /// Launches the shell, sized for the pane it is in, so the first prompt is laid out for it.

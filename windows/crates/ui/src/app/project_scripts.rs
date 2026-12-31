@@ -847,13 +847,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("blog")).unwrap();
         let mut app = app(dir.path());
+        let ordinary = app.open_terminal(3, None).unwrap();
+        app.terminals.session_mut(ordinary).unwrap().set_title("shell title".into());
+        assert_eq!(app.terminal_title(app.terminals.session(ordinary).unwrap()), app.project(3).unwrap().name);
         start(&mut app, "Dev", 3, None);
         assert_eq!(app.selected, Some(3));
         let session = app.terminals.sessions.last().unwrap();
-        assert_eq!((session.display_title(), session.subtitle()), ("Dev", "Dev"));
+        assert_eq!(app.terminal_title(session), "Dev");
         assert_eq!((session.project, &session.directory), (Some(3), &dir.path().join("blog")));
         start(&mut app, "Dev", 77, None);
-        assert_eq!(app.terminals.sessions.len(), 1, "a project that has gone");
+        assert_eq!(app.terminals.sessions.len(), 2, "a project that has gone");
     }
 
     #[test]
@@ -879,7 +882,8 @@ mod tests {
             }
             app.start_scripts(&mut Desk::default());
             let session = app.terminals.sessions.last().unwrap();
-            assert_eq!((session.project, session.directory.as_path(), session.display_title()), (Some(1), cwd, "Dev"));
+            assert_eq!((session.project, session.directory.as_path()), (Some(1), cwd));
+            assert_eq!(app.terminal_title(session), "Dev");
             session.id
         };
         let first = run(&mut app, 1, &first_directory);

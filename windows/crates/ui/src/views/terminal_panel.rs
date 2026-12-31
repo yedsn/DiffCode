@@ -204,19 +204,22 @@ fn panel_header(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, header:
         return;
     }
     ui.label_with(Rect::new(left, header.y, title_w + 1.0, header.h), &title, font, t.text2, Align::Left, Overflow::Clip);
-    // The program in the tab on screen after the name, and the button that closes that tab.
+    // The terminal on screen and the button that closes it.
     let Some(s) = app.shown_terminal().and_then(|id| app.terminals.session(id)) else { return };
     let id = s.id;
     let x = left + title_w + t.s(8.0);
-    let process = s.name.as_deref().unwrap_or(&s.process_name).to_owned();
+    let title = app.terminal_title(s);
     let pfont = t.font(11.5);
     let close_w = t.s(18.0);
     let room = start - t.s(8.0) - x - close_w - t.s(4.0);
     if room <= t.s(24.0) {
         return;
     }
-    let w = ui.text_width(&process, pfont).ceil().min(room);
-    ui.label_with(Rect::new(x, header.y, w + 1.0, header.h), &process, pfont, t.text3, Align::Left, Overflow::Ellipsis);
+    let w = ui.text_width(&title, pfont).ceil().min(room);
+    let label = Rect::new(x, header.y, w + 1.0, header.h);
+    ui.label_with(label, &title, pfont, t.text3, Align::Left, Overflow::Ellipsis);
+    let hit = ui.interact(Id::new("terminal-panel-title").with(id), label);
+    ui.tooltip(&hit, &s.process_detail());
     close_button(app, ui, platform, Rect::new(x + w + t.s(4.0), cy - close_w / 2.0, close_w, close_w), id);
 }
 
@@ -341,6 +344,7 @@ struct TabRow {
     number: usize,
     name: String,
     detail: String,
+    directory: String,
     dot: Color,
     /// At work (running something that prints by itself), and not waiting on you: its light breathes.
     breathes: bool,
@@ -357,25 +361,16 @@ fn tab_list(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, rect: Rect,
             // The row goes by the pane used last; its light sums them all up.
             let s = app.terminals.session(app.terminals.tab(id)?.active)?;
             let panes = app.terminals.panes_of(id);
-            let project = s.project.and_then(|p| app.project(p));
             let dot = dot_color(ui, &panes);
-            let detail = match project {
-                Some(_) if crate::core::ssh::is_remote(&s.directory) => crate::core::ssh::display(&s.directory),
-                Some(p) if !same_dir(&s.directory, &p.url) => {
-                    let folder = s.directory.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    format!("{} › {folder}", p.name)
-                }
-                Some(p) => p.name.clone(),
-                None => l("Home", "主目录"),
-            };
             Some(TabRow {
                 id,
                 number: index + 1,
-                name: s.name.as_deref().unwrap_or(&s.process_name).to_owned(),
-                detail,
+                name: app.terminal_title(s),
+                detail: s.process_detail(),
                 dot,
                 breathes: breathes(&panes),
                 programs: if panes.len() > 1 { panes.iter().map(|p| p.process_name.clone()).collect() } else { Vec::new() },
+                directory: if crate::core::ssh::is_remote(&s.directory) { crate::core::ssh::display(&s.directory) } else { s.directory.display().to_string() },
             })
         })
         .collect();
@@ -446,7 +441,7 @@ fn tab_row(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, rect: Rect, 
     }
     let programs = row.programs.join(l(", ", "、").as_str());
     let detail = if programs.is_empty() { row.detail.clone() } else { format!("{}\n{programs}", row.detail) };
-    ui.tooltip(&r, &format!("{}\n{detail}", row.name));
+    ui.tooltip(&r, &format!("{}\n{detail}\n{}", row.name, row.directory));
     // The picked tab always shows its ✕; the others when the pointer is over them.
     if !compact && (hovering || selected) {
         let cr = ui.interact(close_id, close);
@@ -555,8 +550,8 @@ fn pane_header(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, header: 
     let Some(s) = app.terminals.session(id) else { return };
     let breathes = breathes(&[s]);
     let dot = dot_color(ui, &[s]);
-    let name = s.name.as_deref().unwrap_or(&s.process_name).to_owned();
-    let subtitle = if s.name.is_some() { s.process_name.clone() } else { s.subtitle().to_owned() };
+    let name = app.terminal_title(s);
+    let subtitle = s.process_detail();
     let root = s.project.and_then(|p| app.project(p)).map(|p| p.url.clone());
     let folder = match &root {
         Some(root) if !same_dir(&s.directory, root) => s.directory.file_name().map(|n| n.to_string_lossy().into_owned()),

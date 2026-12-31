@@ -50,6 +50,10 @@ final class ProjectScriptsTests: XCTestCase {
         store.settings.terminalShell = "/bin/zsh -f -i"
         defer { store.terminals.terminateAll() }
 
+        let ordinary = try XCTUnwrap(store.terminals.open(in: project))
+        ordinary.title = "shell title"
+        XCTAssertEqual(store.terminals.title(for: ordinary), project.name)
+
         func waitFor(_ condition: () -> Bool) async throws {
             for _ in 0..<200 {
                 if condition() { return }
@@ -62,14 +66,16 @@ final class ProjectScriptsTests: XCTestCase {
         let line = "echo ran >> runs; /bin/sleep 30"
         let config = VSCodeLaunch.Configuration(name: "dev", occurrence: 1, command: .success(.init(line: line, directory: child)))
         store.runLaunchConfiguration(config, in: project)
-        try await waitFor { store.terminals.shown(in: project) != nil }
+        try await waitFor { store.terminals.shown(in: project)?.scriptName == "dev" }
         let session = try XCTUnwrap(store.terminals.shown(in: project))
+        XCTAssertEqual(store.terminals.title(for: session), "dev")
         let terminal = session.view.getTerminal()
         session.startIfNeeded()
         try await waitFor { session.hasForegroundJob && FileManager.default.fileExists(atPath: count.path) }
 
         session.view.send(txt: "\u{3}")
         try await waitFor { !session.hasForegroundJob && terminal.bracketedPasteMode }
+        XCTAssertEqual(store.terminals.title(for: session), "dev")
         session.view.send(txt: terminal.applicationCursor ? "\u{1B}OA" : "\u{1B}[A")
         session.view.send(txt: "\r")
         try await waitFor { (try? String(contentsOf: count, encoding: .utf8)) == "ran\nran\n" }
@@ -80,7 +86,7 @@ final class ProjectScriptsTests: XCTestCase {
         let short = VSCodeLaunch.Configuration(name: "short", occurrence: 1,
                                                command: .success(.init(line: "echo done >> runs", directory: child)))
         store.runLaunchConfiguration(short, in: project)
-        try await waitFor { store.terminals.shown(in: project)?.displayTitle == "short" }
+        try await waitFor { store.terminals.shown(in: project)?.scriptName == "short" }
         let finished = try XCTUnwrap(store.terminals.shown(in: project))
         finished.startIfNeeded()
         let finishedTerminal = finished.view.getTerminal()
