@@ -615,21 +615,24 @@ struct SavedTerminalTab: Equatable {
     var project: String
     var directory: String
     var active: Bool
+    /// A name the user gave this tab, instead of the project or script name.
+    var name: String?
     /// nil for a tab of one pane, as every tab was before there were panes.
     var panes: PaneTree<String>?
     var activePane = 0
 
-    init(project: String, directory: String, active: Bool, panes: PaneTree<String>? = nil, activePane: Int = 0) {
+    init(project: String, directory: String, active: Bool, name: String? = nil, panes: PaneTree<String>? = nil, activePane: Int = 0) {
         self.project = project
         self.directory = directory
         self.active = active
+        self.name = name
         self.panes = panes
         self.activePane = activePane
     }
 
     init?(plist: [String: Any]) {
         guard let project = plist["project"] as? String, let directory = plist["directory"] as? String else { return nil }
-        self.init(project: project, directory: directory, active: plist["active"] as? Bool ?? false)
+        self.init(project: project, directory: directory, active: plist["active"] as? Bool ?? false, name: plist["name"] as? String)
         if let words = plist["panes"] as? [String], let panes = PaneTree(encoded: words), panes.isSplit {
             self.panes = panes
             activePane = plist["pane"] as? Int ?? 0
@@ -638,6 +641,7 @@ struct SavedTerminalTab: Equatable {
 
     var plist: [String: Any] {
         var out: [String: Any] = ["project": project, "directory": directory, "active": active]
+        if let name, !name.isEmpty { out["name"] = name }
         if let panes {
             out["panes"] = panes.encoded
             out["pane"] = activePane

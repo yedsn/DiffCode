@@ -492,6 +492,8 @@ fn tab_menu(app: &mut App, id: TabId, at: Point) {
             }
         }),
         MenuItem::separator(),
+        MenuItem::new(l("Rename Terminal Tab…", "重命名终端标签…"), move |app: &mut App| app.rename_terminal_tab(id)),
+        MenuItem::separator(),
         close,
     ];
     app.open_menu(at, items);

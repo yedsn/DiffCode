@@ -1023,6 +1023,8 @@ struct TerminalTab: Identifiable, Equatable {
     /// The project the tab belongs to; nil for a tab opened in the home folder.
     let projectID: UUID?
     var panes: PaneTree<TerminalSession.ID>
+    /// An optional name chosen by the user for this tab.
+    var name: String?
     /// The pane used last: what the tab goes by in the list, and where commands go while the keyboard is elsewhere.
     var active: TerminalSession.ID
 }
@@ -1116,7 +1118,8 @@ final class TerminalManager {
     func session(_ id: UUID) -> TerminalSession? { sessions.first { $0.id == id } }
 
     func title(for session: TerminalSession) -> String {
-        session.scriptName ?? session.projectID.flatMap { store?.project($0)?.name } ?? L("Home", "主目录")
+        if let name = tab(of: session)?.name, !name.isEmpty { return name }
+        return session.scriptName ?? session.projectID.flatMap { store?.project($0)?.name } ?? L("Home", "主目录")
     }
 
     func tab(_ id: TerminalTab.ID) -> TerminalTab? { openTabs.first { $0.id == id } }
@@ -1395,7 +1398,7 @@ final class TerminalManager {
             makeSession(projectID: projectID, directory: Self.isFolder(folder) ? URL(fileURLWithPath: folder) : fallback, start: nil).id
         }
         let ids = panes.panes
-        let tab = TerminalTab(projectID: projectID, panes: panes, active: ids.indices.contains(saved.activePane) ? ids[saved.activePane] : ids[0])
+        let tab = TerminalTab(projectID: projectID, panes: panes, name: saved.name, active: ids.indices.contains(saved.activePane) ? ids[saved.activePane] : ids[0])
         openTabs.append(tab)
         isVisible = true
         if let session = session(tab.active) { picked(session) }
@@ -1423,6 +1426,7 @@ final class TerminalManager {
             let folders = tab.panes.map { session($0)?.directory.path ?? "" }
             let pane = tab.panes.panes.firstIndex(of: tab.active) ?? 0
             var out = SavedTerminalTab(project: "", directory: folders.panes[pane], active: selectedID == tab.id)
+            out.name = tab.name
             if folders.isSplit {
                 out.panes = folders
                 out.activePane = pane
@@ -1474,7 +1478,7 @@ final class TerminalManager {
         // The project's tabs from last time come first, as they were (#88).
         if let projectID, let project = store?.project(projectID) { restoreTabs(for: project) }
         let session = makeSession(projectID: projectID, directory: directory, start: start)
-        openTabs.append(TerminalTab(projectID: projectID, panes: .pane(session.id), active: session.id))
+        openTabs.append(TerminalTab(projectID: projectID, panes: .pane(session.id), name: nil, active: session.id))
         isVisible = true
         picked(session)
         tabsChanged()
@@ -1511,6 +1515,28 @@ final class TerminalManager {
     }
 
     func openInCurrentProject() { newTab() }
+
+    /// Renames the terminal tab containing session. Empty text restores its automatic name.
+    func rename(_ session: TerminalSession) {
+        guard let store, let tab = tab(of: session) else { return }
+        var request = DialogRequest(
+            style: .info,
+            symbol: "pencil",
+            title: L("Rename Terminal Tab", "重命名终端标签"),
+            message: L("Choose the name shown in the terminal list and header. Leave it empty to use the project or script name.",
+                       "设置终端列表和标题栏中显示的名称。留空则恢复为项目名或脚本名。"),
+            confirmTitle: L("Rename", "重命名"))
+        request.input = .init(placeholder: session.projectID.flatMap { store.project($0)?.name } ?? L("Terminal", "终端"),
+                              text: tab.name ?? "")
+        let tabID = tab.id
+        request.onSubmit = { [weak self] text in
+            guard let self, let index = self.openTabs.firstIndex(where: { $0.id == tabID }) else { return }
+            let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            self.openTabs[index].name = value.isEmpty ? nil : value
+            self.tabsChanged()
+        }
+        store.ask(request)
+    }
 
     func focus(_ session: TerminalSession) {
         picked(session)
@@ -1699,6 +1725,8 @@ final class TerminalManager {
         menu.addItem(.separator())
         add(L("New Terminal Tab", "新建终端标签"), "term.new") { [weak self] in self?.newTab() }
         add(L("Clear", "清屏"), key: "k", modifiers: .command) { [weak self] in self?.clearFocused() }
+        menu.addItem(.separator())
+        menu.addItem(ClosureMenuItem(L("Rename Terminal Tab…", "重命名终端标签…")) { [weak self] in self?.rename(session) })
         menu.addItem(.separator())
         let tab = tab(of: session), several = tab?.panes.isSplit == true
         if several { add(L("Close This Pane", "关闭这个分屏"), key: "w", modifiers: .command) { [weak self] in self?.close(session) } }

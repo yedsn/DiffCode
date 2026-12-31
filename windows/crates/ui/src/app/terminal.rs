@@ -32,6 +32,7 @@ pub struct TerminalTab {
     /// The project the tab belongs to; None for a tab opened in the home folder.
     pub project: Option<ProjectId>,
     pub panes: PaneTree<SessionId>,
+    pub name: Option<String>,
     /// The pane used last: what the tab goes by in the list, and where commands go while the keyboard is elsewhere.
     pub active: SessionId,
 }
@@ -220,7 +221,7 @@ pub fn tab_key(key: crate::input::Key, mods: crate::input::Modifiers) -> Option<
 
 impl App {
     pub(crate) fn terminal_title(&self, session: &Session) -> String {
-        session.name.as_deref().or_else(|| session.project.and_then(|id| self.project(id)).map(|p| p.name.as_str()))
+        self.terminals.tab_of(session.id).and_then(|tab| tab.name.as_deref()).or_else(|| session.name.as_deref()).or_else(|| session.project.and_then(|id| self.project(id)).map(|p| p.name.as_str()))
             .map_or_else(|| l("Home", "主目录"), str::to_owned)
     }
 
@@ -361,6 +362,21 @@ impl App {
         self.add_terminal(None, crate::core::util::home_dir(), true)
     }
 
+    pub fn rename_terminal_tab(&mut self, session: SessionId) {
+        let Some(tab_id) = self.terminals.tab_of(session).map(|tab| tab.id) else { return };
+        let current = self.terminals.tab(tab_id).and_then(|tab| tab.name.clone()).unwrap_or_default();
+        let mut request = DialogRequest::new(DialogStyle::Info, Icon::Edit, l("Rename Terminal Tab", "重命名终端标签"), l("Rename", "重命名"))
+            .message(l("Choose the name shown in the terminal list and header. Leave it empty to use the project or script name.", "设置终端列表和标题栏中显示的名称。留空则恢复为项目名或脚本名。"))
+            .with_input(l("Terminal", "终端"), &current, |_| None);
+        request = request.answer(move |app, answer| {
+            let value = answer.text.trim().to_string();
+            if let Some(tab) = app.terminals.tabs.iter_mut().find(|tab| tab.id == tab_id) {
+                tab.name = (!value.is_empty()).then_some(value);
+            }
+        });
+        self.ask(request);
+    }
+
     fn add_terminal(&mut self, project: Option<ProjectId>, directory: PathBuf, take_focus: bool) -> SessionId {
         let id = self.make_session(project, directory);
         self.add_tab(project, PaneTree::Pane(id), id);
@@ -384,7 +400,7 @@ impl App {
     fn add_tab(&mut self, project: Option<ProjectId>, panes: PaneTree<SessionId>, active: SessionId) -> TabId {
         let id = self.terminals.next_id;
         self.terminals.next_id += 1;
-        self.terminals.tabs.push(TerminalTab { id, project, panes, active });
+        self.terminals.tabs.push(TerminalTab { id, project, panes, name: None, active });
         self.terminals.visible = true;
         self.picked_terminal(active);
         id

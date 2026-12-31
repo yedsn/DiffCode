@@ -401,6 +401,8 @@ private struct TerminalTabRow: View {
                 store.terminals.clearFocused()
             }
             Divider()
+            Button(L("Rename Terminal Tab…", "重命名终端标签…")) { store.terminals.rename(session) }
+            Divider()
             Button(L("Close Terminal Tab", "关闭终端标签")) { store.terminals.close(tab) }
         }
     }
