@@ -119,6 +119,7 @@ impl App {
         self.tabs.drag = None;
         self.tabs.revealed = None;
         self.end_project_search();
+        self.update_dormancy();
     }
 
     /// The tabs: the blocks not set aside, then those that are, each in the list's order.

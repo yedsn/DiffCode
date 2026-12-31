@@ -63,6 +63,7 @@ final class AppStore {
     /// The top-level projects and groups set aside below the divider as less used (#64), by path, in the order they
     /// were put there; and whether they are folded away under it.
     var setAsideProjects: [String] = []
+    var pinnedProjectKeys: [String] = []
     /// When each project last changed, by its key, as the list goes by it when it is ordered so (#142): taken now and then
     /// from the projects themselves (`takeProjectChanges`).
     var projectChanges: [String: TimeInterval] = [:]
@@ -308,6 +309,7 @@ final class AppStore {
         manualGroupMembers = defaults.dictionary(forKey: "manualGroupMembers") as? [String: String] ?? [:]
         removedProjects = Set(defaults.stringArray(forKey: "removedProjects") ?? [])
         setAsideProjects = defaults.stringArray(forKey: "setAsideProjects") ?? []
+        restorePinnedProjects(from: defaults)
         setAsideFolded = defaults.bool(forKey: "setAsideFolded")
         railLessUsed = defaults.bool(forKey: "railLessUsed")
         projectChanges = defaults.dictionary(forKey: "projectChanges") as? [String: TimeInterval] ?? [:]
@@ -472,6 +474,7 @@ final class AppStore {
         defaults.set((paths + projectGroups).filter(collapsedProjects.contains), forKey: "collapsedProjects")
         setAsideProjects.removeAll { !paths.contains($0) && !projectGroups.contains($0) }
         defaults.set(setAsideProjects, forKey: "setAsideProjects")
+        savePinnedProjects(to: defaults)
         defaults.set(setAsideFolded, forKey: "setAsideFolded")
         defaults.set(railLessUsed, forKey: "railLessUsed")
     }
@@ -942,10 +945,13 @@ final class AppStore {
     /// A work tree git lists is watched and asked for its status only while its row is in sight or it is selected:
     /// an agent can leave dozens behind, and each would cost a watcher and a `git status` at every change.
     func updateDormancy() {
-        let visible = Set(visibleProjectLines.compactMap { line -> UUID? in
+        var visible = Set(visibleProjectLines.compactMap { line -> UUID? in
             if case .project(let row) = line { return projects[row.index].id }
             return nil
         })
+        if showsPinnedProjects {
+            visible.formUnion(pinnedProjects.flatMap { $0.worktrees.map(\.id) })
+        }
         for project in projects where project.isDerived {
             let dormant = !visible.contains(project.id) && project.id != selectedProjectID
             guard dormant != project.isDormant else { continue }
@@ -998,6 +1004,8 @@ final class AppStore {
             guard Git.sameFolder(url(first), main.url) else {
                 if main.isRemote, let owner = self.projects.first(where: { $0.worktreeOf == nil && Git.sameFolder($0.url, url(first)) }) {
                     main.worktreeOf = owner.id
+                    if self.isMainWindow { self.savePinnedProjects(to: .standard) }
+                    self.updateDormancy()
                 }
                 return
             }
@@ -1024,9 +1032,11 @@ final class AppStore {
                 worktree.refresh()
                 if let awaited = self.awaitedSelection, Git.sameFolder(URL(projectKey: awaited), folder) {
                     self.awaitedSelection = nil
-                    self.select(worktree)
+                    let visibleInPins = self.showsPinnedProjects && self.pinnedProjectKeys.contains(main.key)
+                    self.select(worktree, revealInTree: !visibleInPins)
                 }
             }
+            if self.isMainWindow { self.savePinnedProjects(to: .standard) }
             self.updateDormancy()
         }
     }
@@ -1056,7 +1066,7 @@ final class AppStore {
         awaitedSelection = path
     }
 
-    func select(_ project: Project) {
+    func select(_ project: Project, revealInTree: Bool = true) {
         if popup == .quickOpen, quickOpen.scope == .checkout, project.id != selectedProjectID || selectedGroup != nil {
             dismissPopup()
         }
@@ -1064,7 +1074,7 @@ final class AppStore {
         let awaited = awaitedSelection
         awaitedSelection = nil
         // Chosen from elsewhere (Quick Open, a new repository found): it must be in sight.
-        if let index = projects.firstIndex(where: { $0.id == project.id }) {
+        if revealInTree, let index = projects.firstIndex(where: { $0.id == project.id }) {
             let ancestors = ProjectTree.ancestors(of: index, parents: projectParents)
             var folded = ancestors.map { projects[$0].key }
             let top = ancestors.last ?? index
@@ -1116,6 +1126,10 @@ final class AppStore {
     }
 
     private func projectDidRefresh(_ project: Project) {
+        if isMainWindow, pinnedProjectKeys.contains(project.key), !canPinProject(project) {
+            savePinnedProjects(to: .standard)
+            updateDormancy()
+        }
         syncWorktrees(of: project)
         if project.isRemote { pollRepositories() }
         guard project.id == selectedProjectID else { return }
