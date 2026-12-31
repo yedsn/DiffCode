@@ -7,6 +7,9 @@ use std::process::{Command, Stdio};
 
 use crate::lang::l;
 
+#[cfg(windows)]
+mod zed;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExternalEditor {
     pub name: String,
@@ -419,13 +422,20 @@ pub fn open(
 
 /// Starts `editor` on a whole folder, a project's, as `open` does a file.
 pub fn open_folder(editor: &ExternalEditor, folder: &Path, failed: impl FnOnce(String) + Send + 'static) -> Result<(), String> {
-    run(editor, folder_arguments(&editor.command, &folder.to_string_lossy()), folder, failed)
+    let words = folder_arguments(&editor.command, &folder.to_string_lossy());
+    #[cfg(windows)]
+    let words = words.map(zed::project_command).transpose()?;
+    run(editor, words, folder, failed)
 }
 
 fn run(editor: &ExternalEditor, words: Option<Vec<String>>, dir: &Path, failed: impl FnOnce(String) + Send + 'static) -> Result<(), String> {
     let mut words = words.ok_or_else(|| editor.command.clone())?;
     let program = words.remove(0);
     let mut cmd = match locate(&program) {
+        #[cfg(windows)]
+        Some(path) if zed::needs_desktop_launch(&path) => {
+            return zed::launch(path, words, dir.to_path_buf(), failed);
+        }
         Some(path) => {
             let mut cmd = Command::new(path);
             cmd.args(&words);
@@ -447,8 +457,9 @@ fn run(editor: &ExternalEditor, words: Option<Vec<String>>, dir: &Path, failed: 
         use std::os::windows::process::CommandExt;
         // Hide a console for command-line launchers, while letting GUI editors such as Zed.exe
         // use a normal desktop process launch.
-        let extension = Path::new(&program).extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
-        if matches!(extension.as_str(), "cmd" | "bat" | "com") {
+        let path = Path::new(cmd.get_program());
+        let extension = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
+        if matches!(extension.as_str(), "cmd" | "bat" | "com") || zed::is_cli(path) {
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
