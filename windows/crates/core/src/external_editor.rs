@@ -445,9 +445,13 @@ fn run(editor: &ExternalEditor, words: Option<Vec<String>>, dir: &Path, failed: 
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        // A command-line tool (code.cmd, the Toolbox App's scripts) would flash a console window.
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
+        // Hide a console for command-line launchers, while letting GUI editors such as Zed.exe
+        // use a normal desktop process launch.
+        let extension = Path::new(&program).extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
+        if matches!(extension.as_str(), "cmd" | "bat" | "com") {
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
     }
     #[cfg(unix)]
     {
