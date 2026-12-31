@@ -109,6 +109,7 @@ final class AppStore {
     /// The group whose repositories' changes the list column shows together (#32); the current project is then the
     /// one of them the viewer shows a file of.
     var selectedGroup: String?
+    var selectedPinnedProjectID: UUID?
     /// Several rows of the projects' list picked at once, to remove them together (#121).
     var projectPicks = ProjectPicks()
     /// The group's list: the row picked, every row selected, the repositories folded, the filter.
@@ -1091,6 +1092,7 @@ final class AppStore {
             if awaited != project.key { unfoldRail(for: key) }
         }
         selectedGroup = nil
+        selectedPinnedProjectID = revealInTree ? nil : project.id
         projectPicks.clear()
         if selectedProjectID != project.id {
             selectedProjectID = project.id

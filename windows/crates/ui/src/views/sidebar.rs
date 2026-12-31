@@ -227,6 +227,7 @@ fn projects_height(row: f32, count: usize, extra: f32, available: f32, chosen: O
 
 /// The divider between the projects in use and those set aside as less used (#64).
 const DIVIDER_HEIGHT: f32 = 26.0;
+const PINNED_DIVIDER_HEIGHT: f32 = 7.0;
 
 /// The rows the list shows when nothing is searched for, and the room the divider takes: what its height follows.
 fn list_size(app: &App, ui: &Ui) -> (usize, f32) {
@@ -234,8 +235,9 @@ fn list_size(app: &App, ui: &Ui) -> (usize, f32) {
     let pinned = if app.project_query().is_empty() { pinned_rows(app) } else { Vec::new() };
     let rows = kept.len() + if app.settings.inactive_folded { 0 } else { aside.len() };
     // Not the one a drag shows at the end while nothing is set aside: the list keeps its height meanwhile.
-    let headings = usize::from(!aside.is_empty()) + usize::from(!pinned.is_empty());
-    (rows + pinned.len(), headings as f32 * (ui.theme.s(DIVIDER_HEIGHT) + ROW_SPACING))
+    let extra = if aside.is_empty() { 0.0 } else { ui.theme.s(DIVIDER_HEIGHT) + ROW_SPACING }
+        + if pinned.is_empty() { 0.0 } else { ui.theme.s(PINNED_DIVIDER_HEIGHT) + ROW_SPACING };
+    (rows + pinned.len(), extra)
 }
 
 fn pinned_rows(app: &App) -> Vec<Shown> {
@@ -248,8 +250,8 @@ fn pinned_rows(app: &App) -> Vec<Shown> {
             top: Some((vec![project.id], project.url.clone())), key: String::new(),
         });
         for (child, worktree) in app.projects.iter().enumerate().filter(|(_, p)| p.worktree_of == Some(project.id)) {
-            let row = project_tree::Row { index: child, depth: 1, has_children: false, parent: Some(index) };
-            rows.push(Shown { kind: Item::Project(worktree.id, row, Some(project.id), None),
+            let row = project_tree::Row { index: child, depth: 0, has_children: false, parent: None };
+            rows.push(Shown { kind: Item::Project(worktree.id, row, None, None),
                 aside: false, pinned: true, top: None, key: String::new() });
         }
     }
@@ -301,10 +303,10 @@ pub(super) fn projects(app: &mut App, vs: &mut ViewState, ui: &mut Ui, rect: Rec
     };
     let can_pin = tab.is_none() && app.shows_pinned_projects();
     let mut items = if can_pin && !searching { pinned_rows(app) } else { Vec::new() };
-    if !items.is_empty() {
-        items.insert(0, Shown { kind: Item::PinnedHeading, aside: false, top: None, key: String::new(), pinned: true });
-    }
     let pinned_count = items.len();
+    let selected_in_pins = app.selected_pinned == app.selected && items.iter().any(|item| {
+        matches!(item.kind, Item::Project(id, ..) if app.selected == Some(id))
+    });
     let first_pin = items.iter().find_map(|s| s.top.as_ref().and_then(|(ids, _)| ids.first().copied()));
     let last_pin = items.iter().rev().find_map(|s| s.top.as_ref().and_then(|(ids, _)| ids.first().copied()));
     items.extend(kept.iter().map(|l| item(l, false)));
@@ -319,17 +321,21 @@ pub(super) fn projects(app: &mut App, vs: &mut ViewState, ui: &mut Ui, rect: Rec
     let picked = app.project_picks.picked(&shown_keys);
     // A click gives the list the keyboard (#132): the sidebar's, not a tab's or the one dropped down from the tabs.
     let focus = tab.is_none() && !app.has_project_tabs();
-    let picks = Picks { shown: &shown_keys, picked: &picked, query: &query, focus };
+    let picks = Picks { shown: &shown_keys, picked: &picked, query: &query, focus, selected_in_pins };
     // Each item's top in the list, and the list's height.
     let mut tops = Vec::with_capacity(items.len());
     let mut y = 0.0;
-    for shown in &items {
+    let pinned_end = pinned_count as f32 * (row_h + ROW_SPACING);
+    let pin_divider_h = t.s(PINNED_DIVIDER_HEIGHT);
+    for (index, shown) in items.iter().enumerate() {
+        if pinned_count > 0 && index == pinned_count {
+            y += pin_divider_h + ROW_SPACING;
+        }
         tops.push(y);
-        y += if matches!(shown.kind, Item::Divider | Item::PinnedHeading) { divider_h } else { row_h } + ROW_SPACING;
+        y += if matches!(shown.kind, Item::Divider) { divider_h } else { row_h } + ROW_SPACING;
     }
     let content = (y - ROW_SPACING + BOTTOM_PADDING).max(0.0);
     let divider_top = items.iter().position(|s| matches!(s.kind, Item::Divider)).map(|i| tops[i]);
-    let pinned_end = tops.get(pinned_count).copied().unwrap_or(y);
 
     let salt = if tab.is_some() { "tab" } else { "all" };
     let scroll = vs.scroll(Id::new("projects").with(salt));
@@ -394,9 +400,15 @@ pub(super) fn projects(app: &mut App, vs: &mut ViewState, ui: &mut Ui, rect: Rec
     let dragged = app.project_drag.as_ref().filter(|_| drag_here).map(|d| d.row);
     let dragging_pin = app.project_drag.as_ref().is_some_and(|d| d.pinned);
     ui.clipped(rect, |ui| {
+        if pinned_count > 0 {
+            let region = Rect::new(rect.x + t.s(4.0), rect.y - offset, rect.w - t.s(8.0), pinned_end - ROW_SPACING);
+            ui.round(region, t.s(9.0), t.chip.alpha(0.42));
+            ui.hline(rect.x + t.s(10.0), rect.y + pinned_end + pin_divider_h / 2.0 - offset,
+                     rect.w - t.s(20.0), t.hairline);
+        }
         for (shown, top) in items.into_iter().zip(tops) {
             let y = rect.y + top - offset;
-            let h = if matches!(shown.kind, Item::Divider | Item::PinnedHeading) { divider_h } else { row_h };
+            let h = if matches!(shown.kind, Item::Divider) { divider_h } else { row_h };
             let row = Rect::new(rect.x + t.s(8.0), y, rect.w - t.s(16.0), h);
             if row.bottom() < rect.y || row.y > rect.bottom() {
                 continue;
@@ -411,15 +423,7 @@ pub(super) fn projects(app: &mut App, vs: &mut ViewState, ui: &mut Ui, rect: Rec
                     let pin = if shown.pinned {
                         RowPin::Shortcut { up: first_pin != Some(id), down: last_pin != Some(id) }
                     } else if can_pin { RowPin::Available } else { RowPin::Hidden };
-                    project_row(app, ui, id, row, tree, nested || shown.pinned, parent, group, dim, picks, pin)
-                }
-                Item::PinnedHeading => {
-                    let x = row.x + t.s(8.0);
-                    let size = t.s(13.0);
-                    ui.icon(Icon::PinFilled, Rect::new(x, row.center().y - size / 2.0, size, size), t.accent);
-                    ui.label_with(Rect::new(x + size + t.s(6.0), row.y, row.w - t.s(27.0), row.h),
-                        &l("Pinned Projects", "置顶项目"), t.font_w(11.0, Weight::Semibold), t.accent, Align::Left, Overflow::Ellipsis);
-                    continue;
+                    project_row(app, ui, id, row, tree, nested && !shown.pinned, parent, group, dim, picks, pin)
                 }
                 Item::Divider => {
                     divider_row(app, ui, row, aside_count, folded, drop_on_divider, !searching);
@@ -471,7 +475,6 @@ enum Item {
     Group(PathBuf, Vec<usize>),
     Project(ProjectId, project_tree::Row, Option<ProjectId>, Option<PathBuf>),
     Divider,
-    PinnedHeading,
 }
 
 /// An item of the list as shown: below the divider or not, and for a top-level row what a drag of it moves.
@@ -492,6 +495,7 @@ struct Picks<'a> {
     picked: &'a HashSet<String>,
     query: &'a str,
     focus: bool,
+    selected_in_pins: bool,
 }
 
 /// The keys of the projects' list while it has the keyboard (#132): Up and Down move through the rows, Enter takes the
@@ -756,7 +760,7 @@ fn project_row(
     let shortcut = matches!(pin, RowPin::Shortcut { .. });
     let row_id = Id::new("project-row").with(id).with(shortcut);
     // While a group's changes are on screen the group is what is selected, not the repository the diff is from.
-    let selected = app.selected == Some(id) && app.group_in_view().is_none();
+    let selected = app.selected == Some(id) && shortcut == picks.selected_in_pins && app.group_in_view().is_none();
     let collapsed = app.is_collapsed(id);
     let hidden = if shortcut { 0 } else { app.hidden_changes(id) };
     // Under its parent a repository goes by its path from there, and so it does in a group.
@@ -847,9 +851,12 @@ fn project_row(
             let pinned = app.is_pinned_project(&url);
             let icon = if pinned { Icon::PinFilled } else { Icon::Pin };
             let tip = if pinned { l("Unpin Project", "取消置顶") } else { l("Pin Project", "置顶项目") };
-            if icon_button(ui, row_id.with("pin"), button, icon, &tip, true, pinned).clicked {
+            if icon_button(ui, row_id.with("pin"), button, icon, &tip, true, false).clicked {
                 app.toggle_pinned_project(id);
             }
+        } else if shortcut {
+            let glyph = t.s(15.0);
+            ui.icon(Icon::PinFilled, button.centered(Size::new(glyph, glyph)), t.text3);
         }
     }
 
@@ -931,7 +938,7 @@ fn project_row(
     }
     if r.secondary {
         match pin {
-            RowPin::Shortcut { up, down } if tree.depth == 0 => app.open_menu(ui.mouse(), vec![
+            RowPin::Shortcut { up, down } if !worktree => app.open_menu(ui.mouse(), vec![
                 MenuItem::new(l("Move Up", "上移"), move |app| app.step_pinned_project(id, false)).disabled(!up),
                 MenuItem::new(l("Move Down", "下移"), move |app| app.step_pinned_project(id, true)).disabled(!down),
             ]),

@@ -151,8 +151,9 @@ struct SidebarView: View {
         let pinned = store.projectSearchQuery.isEmpty ? store.pinnedProjects : []
         let rows = parts.kept.count + (store.setAsideFolded ? 0 : parts.aside.count)
             + pinned.reduce(0) { $0 + 1 + $1.worktrees.count }
-        let headings = (pinned.isEmpty ? 0 : 1) + (parts.aside.isEmpty ? 0 : 1)
-        return (rows, CGFloat(headings) * (Self.dividerHeight + Self.rowSpacing))
+        let extra = (parts.aside.isEmpty ? 0 : Self.dividerHeight + Self.rowSpacing)
+            + (pinned.isEmpty ? 0 : Self.pinnedDividerHeight + Self.rowSpacing)
+        return (rows, extra)
     }
 
     private var projects: some View { projects(tab: nil) }
@@ -185,11 +186,15 @@ struct SidebarView: View {
         let folded = store.setAsideFolded && !searching
         let canPin = tab == nil && store.showsPinnedProjects
         let pinned = canPin && !searching ? store.pinnedProjects : []
-        var entries: [ListEntry] = pinned.isEmpty ? [] : [.pinnedHeading]
+        var entries: [ListEntry] = []
         for block in pinned {
-            entries.append(.pinned(block.project, depth: 0))
-            entries += block.worktrees.map { .pinned($0, depth: 1) }
+            entries.append(.pinned(block.project))
+            entries += block.worktrees.map { .pinned($0) }
         }
+        let selectedInPins = store.selectedPinnedProjectID == store.selectedProjectID && pinned.contains { block in
+            block.project.id == store.selectedProjectID || block.worktrees.contains { $0.id == store.selectedProjectID }
+        }
+        if !pinned.isEmpty { entries.append(.pinnedDivider) }
         entries += parts.kept.map { .line(ProjectLineItem(line: $0, store: store), aside: false) }
         if !parts.aside.isEmpty || drag?.pinned == false { entries.append(.divider) }
         if !folded { entries += parts.aside.map { ListEntry.line(ProjectLineItem(line: $0, store: store), aside: true) } }
@@ -203,25 +208,22 @@ struct SidebarView: View {
                 LazyVStack(spacing: Self.rowSpacing) {
                     ForEach(entries) { entry in
                         switch entry {
-                        case .pinnedHeading:
-                            HStack(spacing: 6) {
-                                Image(systemName: "pin.fill")
-                                Text(L("Pinned Projects", "置顶项目"))
-                                Spacer(minLength: 0)
-                            }
-                            .font(.ui(size: 11, weight: .semibold))
-                            .foregroundStyle(Color.difAccent)
-                            .padding(.horizontal, 8)
-                            .frame(height: Self.dividerHeight)
-                            .accessibilityAddTraits(.isHeader)
-                        case .pinned(let project, let depth):
-                            ProjectRow(project: project, isSelected: project.id == store.selectedProjectID && store.groupInView == nil,
-                                       depth: depth, nested: true, focusesList: true, allowsPinning: true, pinnedEntry: true,
-                                       canMoveUp: depth == 0 && pinned.first?.project.id != project.id,
-                                       canMoveDown: depth == 0 && pinned.last?.project.id != project.id)
+                        case .pinned(let project):
+                            ProjectRow(project: project, isSelected: selectedInPins && project.id == store.selectedProjectID && store.groupInView == nil,
+                                       depth: 0, nested: false, focusesList: true, allowsPinning: true, pinnedEntry: true,
+                                       canMoveUp: pinned.first?.project.id != project.id,
+                                       canMoveDown: pinned.last?.project.id != project.id)
                                 .frame(height: Self.rowHeight)
                                 .opacity(drag?.entryID == entry.id ? 0.45 : 1)
                                 .id(entry.id)
+                        case .pinnedDivider:
+                            Rectangle()
+                                .fill(Color.difHairline)
+                                .frame(height: 1)
+                                .padding(.horizontal, 10)
+                                .frame(height: Self.pinnedDividerHeight)
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
                         case .divider:
                             SetAsideDivider(count: asideCount, folded: folded, dropHere: target?.onDivider == true, canFold: !searching)
                                 .frame(height: Self.dividerHeight)
@@ -241,7 +243,7 @@ struct SidebarView: View {
                                 let group = row.parent == nil ? store.projectGroupIndex(for: paths[row.index]) : nil
                                 // While searching the arrows fold for the search only (#132); a project shown only because
                                 // one found is inside it is dimmed, and what was found is marked in the names.
-                                ProjectRow(project: project, isSelected: project.id == store.selectedProjectID && store.groupInView == nil,
+                                ProjectRow(project: project, isSelected: project.id == store.selectedProjectID && !selectedInPins && store.groupInView == nil,
                                            depth: row.depth, hasChildren: row.hasChildren, nested: nested, query: query,
                                            focusesList: tab == nil, allowsPinning: canPin,
                                            parent: row.parent.map { everyProject[$0] },
@@ -255,6 +257,15 @@ struct SidebarView: View {
                                     .id(item.id)
                             }
                         }
+                    }
+                }
+                .background(alignment: .topLeading) {
+                    if !pinned.isEmpty {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(Color.difChip.opacity(0.42))
+                            .frame(height: max(0, layout.pinnedEnd - Self.rowSpacing))
+                            .padding(.horizontal, 2)
+                            .padding(.top, 1)
                     }
                 }
                 .overlay(alignment: .topLeading) {
@@ -307,21 +318,18 @@ struct SidebarView: View {
         var y: CGFloat = 0
         for entry in entries {
             switch entry {
-            case .pinnedHeading:
-                y += Self.dividerHeight + Self.rowSpacing
-                layout.pinnedEnd = y
-            case .pinned(let project, let depth):
-                if depth == 0 { layout.pinnedSlots.append(.init(top: y, aside: false, root: project.id)) }
-                y += Self.rowHeight + Self.rowSpacing
-                layout.pinnedEnd = y
+            case .pinned(let project):
+                if project.worktreeOf == nil { layout.pinnedSlots.append(.init(top: y, aside: false, root: project.id)) }
+                layout.pinnedEnd = y + entry.height + Self.rowSpacing
+            case .pinnedDivider:
+                break
             case .divider:
                 layout.dividerTop = y
-                y += Self.dividerHeight + Self.rowSpacing
             case .line(let item, let aside):
                 let root = ProjectTree.isTopLevel(item.line) ? store.blockRoots(item.line).first : nil
                 layout.slots.append(.init(top: y, aside: aside, root: root))
-                y += Self.rowHeight + Self.rowSpacing
             }
+            y += entry.height + Self.rowSpacing
         }
         layout.end = y
         return layout
@@ -362,7 +370,7 @@ struct SidebarView: View {
             var top: CGFloat = 0
             var pressed: ListEntry?
             for entry in entries {
-                let height = entry.isHeading ? Self.dividerHeight : Self.rowHeight
+                let height = entry.height
                 if y >= top && y < top + height { pressed = entry }
                 top += height + Self.rowSpacing
             }
@@ -373,7 +381,7 @@ struct SidebarView: View {
             switch pressed {
             case .line(let item, _) where ProjectTree.isTopLevel(item.line):
                 drag = ListDrag(entryID: pressed.id, roots: store.blockRoots(item.line), key: store.lineKey(item.line), pointer: value.location)
-            case .pinned(let project, depth: 0):
+            case .pinned(let project) where project.worktreeOf == nil:
                 drag = ListDrag(entryID: pressed.id, roots: [], key: project.key, pointer: value.location, pinned: true)
             default:
                 ignoringDrag = true
@@ -516,6 +524,7 @@ struct SidebarView: View {
     static var rowHeight: CGFloat { UI.s(40) }
     /// The divider above the less used projects (#64).
     static var dividerHeight: CGFloat { UI.s(26) }
+    fileprivate static var pinnedDividerHeight: CGFloat { UI.s(7) }
     static let rowSpacing: CGFloat = 2
     private static let listSpace = "projectList"
     private static let bottomPadding: CGFloat = 6
@@ -592,24 +601,25 @@ private struct ProjectLineItem: Identifiable {
 
 /// An entry of the projects' list: a line (below the divider or not), or the divider (#64).
 private enum ListEntry: Identifiable {
-    case pinnedHeading
-    case pinned(Project, depth: Int)
+    case pinned(Project)
+    case pinnedDivider
     case line(ProjectLineItem, aside: Bool)
     case divider
 
     var id: String {
         switch self {
-        case .pinnedHeading: return "pinned-projects"
-        case .pinned(let project, _): return "pinned:" + project.id.uuidString
+        case .pinned(let project): return "pinned:" + project.id.uuidString
+        case .pinnedDivider: return "pinned-divider"
         case .line(let item, _): return item.id
         case .divider: return "set-aside-divider"
         }
     }
 
-    var isHeading: Bool {
+    @MainActor var height: CGFloat {
         switch self {
-        case .pinnedHeading, .divider: return true
-        case .pinned, .line: return false
+        case .divider: return SidebarView.dividerHeight
+        case .pinnedDivider: return SidebarView.pinnedDividerHeight
+        case .pinned, .line: return SidebarView.rowHeight
         }
     }
 }
@@ -1052,11 +1062,22 @@ private struct ProjectRow: View {
             if focusesList { store.focusProjects() }
         }
         .overlay(alignment: .trailing) {
-            if canPin && hovering {
-                IconButton(symbol: pinned ? "pin.fill" : "pin", help: pinTitle, isActive: pinned, size: 11) {
-                    store.togglePinnedProject(project)
+            if canPin {
+                Group {
+                    if hovering {
+                        IconButton(symbol: pinned ? "pin.fill" : "pin", help: pinTitle, size: 11) {
+                            store.togglePinnedProject(project)
+                        }
+                        .accessibilityLabel(pinTitle)
+                    } else if pinnedEntry {
+                        Image(systemName: "pin.fill")
+                            .font(.ui(size: 11, weight: .medium))
+                            .foregroundStyle(Color.difText3)
+                            .frame(width: UI.s(26), height: UI.s(24))
+                            .accessibilityLabel(L("Pinned", "已置顶"))
+                            .allowsHitTesting(false)
+                    }
                 }
-                .accessibilityLabel(pinTitle)
                 .padding(.trailing, 6)
             }
         }
@@ -1066,7 +1087,7 @@ private struct ProjectRow: View {
                                                     "折叠起来的项目里有 \(changes - project.changedFiles.count) 处改动")
               : (project.worktreeOf != nil ? L("Worktree", "Worktree") + " · " + project.url.displayPath : project.url.displayPath))
         .contextMenu {
-            if pinnedEntry && depth == 0 {
+            if pinnedEntry && project.worktreeOf == nil {
                 Button(L("Move Up", "上移")) { store.stepPinnedProject(project.key, by: -1) }.disabled(!canMoveUp)
                 Button(L("Move Down", "下移")) { store.stepPinnedProject(project.key, by: 1) }.disabled(!canMoveDown)
             } else if !pinnedEntry {

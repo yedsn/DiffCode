@@ -326,6 +326,7 @@ pub struct App {
     pub viewer: Viewer,
     pub projects: Vec<Project>,
     pub selected: Option<ProjectId>,
+    pub selected_pinned: Option<ProjectId>,
     /// The group whose repositories' changes the list column shows together (#32); the current project is then the
     /// one of them the viewer shows a file of.
     pub selected_group: Option<PathBuf>,
@@ -508,6 +509,7 @@ impl App {
             viewer,
             projects: Vec::new(),
             selected: None,
+            selected_pinned: None,
             selected_group: None,
             group_selection: None,
             group_selected_ids: HashSet::new(),
@@ -1981,6 +1983,7 @@ impl App {
             }
         }
         self.selected_group = None;
+        self.selected_pinned = (!reveal_in_tree).then_some(id);
         self.project_picks.clear();
         self.leave_loose_file();
         self.terminals.home_tab_project = None;
