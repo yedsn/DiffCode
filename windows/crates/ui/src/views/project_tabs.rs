@@ -407,7 +407,7 @@ pub(super) fn tab_menu(app: &mut App, tab: &Tab, at: Point) {
         TabKind::Group(folder, _) => sidebar::group_menu(app, folder.clone(), at),
         TabKind::Project(id) => {
             let has_children = tab.projects.len() > 1;
-            sidebar::project_menu(app, *id, at, has_children, false, true);
+            sidebar::project_menu(app, *id, at, has_children, false, true, None);
         }
     }
 }

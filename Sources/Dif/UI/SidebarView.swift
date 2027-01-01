@@ -894,6 +894,9 @@ private struct GroupRow: View {
             store.clickProjectRow(folder, shown: shown)
             if focusesList { store.focusProjects() }
         }
+        .onTapGesture(count: 2) {
+            store.toggleCollapsed(group: folder)
+        }
         .onHover { hovering = $0 }
         .help(AppStore.isManualGroup(folder) ? store.projectGroupName(folder) : folder)
         .contextMenu {
@@ -1160,12 +1163,12 @@ private struct ProjectRow: View {
             if pinnedEntry && project.worktreeOf == nil {
                 Button(L("Move Up", "上移")) { store.stepPinnedProject(project.key, by: -1) }.disabled(!canMoveUp)
                 Button(L("Move Down", "下移")) { store.stepPinnedProject(project.key, by: 1) }.disabled(!canMoveDown)
-            } else if !pinnedEntry {
-                if picked.contains(project.key), !store.removableProjects(picked).isEmpty {
-                    PickedProjectMenu(picked: picked)
-                } else {
-                    menu(collapsed: collapsed)
-                }
+                Divider()
+            }
+            if !pinnedEntry && picked.contains(project.key), !store.removableProjects(picked).isEmpty {
+                PickedProjectMenu(picked: picked)
+            } else {
+                menu(collapsed: collapsed)
             }
         }
     }

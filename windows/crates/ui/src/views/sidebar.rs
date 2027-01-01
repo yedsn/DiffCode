@@ -725,7 +725,9 @@ fn group_row(app: &mut App, ui: &mut Ui, folder: &Path, members: &[usize], row: 
     }
     // The release that ends a drag of it is not a click.
     let dragged = app.project_drag.as_ref().is_some_and(|d| d.row == r.id);
-    if r.clicked && !arrow_hit && !dragged {
+    if r.double_clicked && !arrow_hit && !dragged {
+        app.toggle_group_collapsed(folder.to_path_buf());
+    } else if r.clicked && !arrow_hit && !dragged {
         app.click_project_row(&key, picks.shown, ui.mods());
         if picks.focus {
             app.focus_request = Some(ids::projects());
@@ -998,17 +1000,14 @@ fn project_row(
         }
     }
     if r.secondary {
-        match pin {
-            RowPin::Shortcut { up, down } if !worktree => app.open_menu(ui.mouse(), vec![
-                MenuItem::new(l("Move Up", "上移"), move |app| app.step_pinned_project(id, false)).disabled(!up),
-                MenuItem::new(l("Move Down", "下移"), move |app| app.step_pinned_project(id, true)).disabled(!down),
-            ]),
-            RowPin::Shortcut { .. } => {},
-            _ if !picked_menu(app, &key, picks, ui.mouse()) => {
-                project_menu(app, id, ui.mouse(), tree.has_children, derived, tree.depth == 0);
-            }
-            _ => {},
+        if !shortcut && picked_menu(app, &key, picks, ui.mouse()) {
+            return r;
         }
+        let pinned_order = match pin {
+            RowPin::Shortcut { up, down } if !worktree => Some((up, down)),
+            _ => None,
+        };
+        project_menu(app, id, ui.mouse(), tree.has_children, derived, tree.depth == 0, pinned_order);
     }
     r
 }
@@ -1039,7 +1038,15 @@ fn branch_label(app: &App, ui: &mut Ui, id: ProjectId, rect: Rect) {
     ui.label_with(Rect::new(x, rect.y, (rect.right() - x).max(0.0), rect.h), &label, t.font(11.0), t.text2, Align::Left, Overflow::EllipsisMiddle);
 }
 
-pub(super) fn project_menu(app: &mut App, id: ProjectId, at: Point, has_children: bool, derived: bool, top_level: bool) {
+pub(super) fn project_menu(
+    app: &mut App,
+    id: ProjectId,
+    at: Point,
+    has_children: bool,
+    derived: bool,
+    top_level: bool,
+    pinned_order: Option<(bool, bool)>,
+) {
     // Another DiffCode window may have changed the scripts of every project (#136).
     app.settings.read_global_scripts();
     let Some(p) = app.project(id) else { return };
@@ -1110,6 +1117,11 @@ pub(super) fn project_menu(app: &mut App, id: ProjectId, at: Point, has_children
             MenuItem::separator(),
             MenuItem::new(l("Remove from DiffCode", "从 DiffCode 中移除"), move |app| app.remove_project(id)),
         ]);
+    }
+    if let Some((up, down)) = pinned_order {
+        items.push(MenuItem::separator());
+        items.push(MenuItem::new(l("Move Up in Pinned Projects", "在置顶项目中上移"), move |app| app.step_pinned_project(id, false)).disabled(!up));
+        items.push(MenuItem::new(l("Move Down in Pinned Projects", "在置顶项目中下移"), move |app| app.step_pinned_project(id, true)).disabled(!down));
     }
     app.open_menu(at, items);
 }
