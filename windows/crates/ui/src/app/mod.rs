@@ -1651,6 +1651,37 @@ impl App {
         self.persist_projects();
     }
 
+    /// Reorder only the group's member slots so its position among other projects stays put.
+    pub fn move_project_within_group(&mut self, id: ProjectId, folder: &Path, before: Option<ProjectId>) {
+        if !self.orders_projects_by_hand() || before == Some(id) ||
+            self.group_of_project(id).is_none_or(|group| self.settings.groups[group] != folder)
+        {
+            return;
+        }
+        let siblings = self.siblings(id);
+        let slots: Vec<_> = self.projects.iter().enumerate()
+            .filter_map(|(index, project)| siblings.contains(&project.id).then_some(index))
+            .collect();
+        let Some(from) = siblings.iter().position(|&sibling| sibling == id) else { return };
+        let to = match before {
+            Some(before) => {
+                let Some(index) = siblings.iter().position(|&sibling| sibling == before) else { return };
+                index - usize::from(index > from)
+            }
+            None => siblings.len() - 1,
+        };
+        match from.cmp(&to) {
+            std::cmp::Ordering::Less => {
+                for pair in slots[from..=to].windows(2) { self.projects.swap(pair[0], pair[1]); }
+            }
+            std::cmp::Ordering::Greater => {
+                for pair in slots[to..=from].windows(2).rev() { self.projects.swap(pair[0], pair[1]); }
+            }
+            std::cmp::Ordering::Equal => return,
+        }
+        self.persist_projects();
+    }
+
     /// The group a top-level project is in (an index in `settings.groups`).
     pub fn group_of_project(&self, id: ProjectId) -> Option<usize> {
         let index = self.projects.iter().position(|p| p.id == id)?;
@@ -3749,8 +3780,7 @@ impl App {
 
 use crate::input::Event;
 
-/// A top-level project or group dragged in the sidebar's list (#64): up or down among the others, and across the
-/// divider into the less used ones or back.
+/// A project or group dragged in the sidebar's list.
 #[derive(Clone, Debug)]
 pub struct ProjectDrag {
     /// The row's widget, which holds the press.
@@ -3763,8 +3793,9 @@ pub struct ProjectDrag {
     pub before: Option<ProjectId>,
     pub aside: bool,
     pub pinned: bool,
-    /// A manual group currently under the pointer, if the drag is over one.
-    pub group: Option<PathBuf>,
+    pub can_join_group: bool,
+    /// The group whose members can be reordered by this drag.
+    pub source_group: Option<PathBuf>,
 }
 
 #[cfg(test)]

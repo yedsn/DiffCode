@@ -54,6 +54,27 @@ extension AppStore {
         persistProjects()
     }
 
+    /// Reorder only the group's member slots so its position among other projects stays put.
+    func moveProject(_ id: UUID, withinGroup folder: String, before: UUID?) {
+        guard ordersProjectsByHand, let index = projects.firstIndex(where: { $0.id == id }),
+              projectParents[index] == nil, projectGroupIndex(for: projects[index].key).map({ projectGroups[$0] }) == folder,
+              let slots = projectSiblingGroups.first(where: { $0.contains(index) }) else { return }
+        var members = slots.map { projects[$0] }
+        guard let from = members.firstIndex(where: { $0.id == id }), before != id else { return }
+        let moved = members.remove(at: from)
+        let to: Int
+        if let before {
+            guard let index = members.firstIndex(where: { $0.id == before }) else { return }
+            to = index
+        } else {
+            to = members.count
+        }
+        guard from != to else { return }
+        members.insert(moved, at: to)
+        for (slot, project) in zip(slots, members) { projects[slot] = project }
+        persistProjects()
+    }
+
     func askProjectGroupName(_ group: String? = nil) {
         guard isMainWindow else { return }
         let title = group.map { projectGroupName($0) } ?? ""

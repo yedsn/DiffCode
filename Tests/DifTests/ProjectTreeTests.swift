@@ -93,6 +93,9 @@ final class ProjectTreeTests: XCTestCase {
                          "removedProjects", "collapsedProjects", "setAsideProjects", "pinnedProjects", "setAsideFolded", "railLessUsed"]
         let saved = savedKeys.map { ($0, defaults.object(forKey: $0)) }
         defer { for (key, value) in saved { defaults.set(value, forKey: key) } }
+        let order = Settings.shared.projectOrder
+        defer { Settings.shared.projectOrder = order }
+        Settings.shared.projectOrder = .manual
 
         let source = "diffcode-group:source"
         let target = "/project-tree-test/team"
@@ -115,6 +118,10 @@ final class ProjectTreeTests: XCTestCase {
         store.projects.removeLast()
         store.persistProjects()
         XCTAssertTrue(store.projectGroups.contains(target), "the folder group still has explicitly assigned projects")
+
+        store.moveProject(projects[0].id, withinGroup: target, before: nil)
+        XCTAssertEqual(store.groupProjects(target).map(\.key), [paths[2], paths[0], paths[1]])
+        XCTAssertEqual(defaults.stringArray(forKey: "projects"), [paths[2], paths[1], paths[0]])
     }
 
     @MainActor func testReorderingKeepsSavedOrderWithinEachParentOrGroup() {
@@ -229,6 +236,30 @@ final class ProjectTreeTests: XCTestCase {
                                             canJoinGroup: true, sourceGroup: folder))
         XCTAssertEqual(SidebarView.dropTarget(at: 2 * step + 1, in: layout, pinned: false,
                                               canJoinGroup: true)?.onDivider, true)
+    }
+
+    func testGroupSortUsesMemberBoundariesAndStopsAtTheNextBlock() {
+        let row = SidebarView.rowHeight, step = row + SidebarView.rowSpacing
+        let first = UUID(), last = UUID(), outside = UUID()
+        let group = "diffcode-group:team"
+        var layout = ListLayout(folded: false, firstAside: first)
+        layout.dividerTop = 0
+        let top = SidebarView.dividerHeight + SidebarView.rowSpacing
+        layout.slots = [.init(top: top, aside: true, root: first, group: group),
+                        .init(top: top + step, aside: true, root: nil, member: first),
+                        .init(top: top + 2 * step, aside: true, root: nil),
+                        .init(top: top + 3 * step, aside: true, root: nil, member: last),
+                        .init(top: top + 4 * step, aside: true, root: outside)]
+        func target(_ y: CGFloat, manual: Bool = true) -> DropTarget? {
+            SidebarView.dropTarget(at: y, in: layout, pinned: false, canReorder: false,
+                                   canJoinGroup: true, sourceGroup: group, canSortInGroup: manual)
+        }
+        XCTAssertEqual(target(top + step + 1)?.before, first)
+        XCTAssertEqual(target(top + 2 * step + row / 2)?.before, last)
+        XCTAssertEqual(target(top + 3 * step + row - 1),
+                       DropTarget(before: nil, aside: true, lineY: top + 4 * step - SidebarView.rowSpacing / 2, onDivider: false))
+        XCTAssertNil(target(top + 4 * step))
+        XCTAssertNil(target(top + step + 1, manual: false))
     }
 
     /// A plain folder the user added groups the repositories in it, wherever they are in the list, one level in;

@@ -282,14 +282,11 @@ pub(super) fn projects(app: &mut App, vs: &mut ViewState, ui: &mut Ui, rect: Rec
     if searching {
         app.project_drag = None;
     }
-    if let Some(drag) = app.project_drag.as_mut() {
-        drag.group = None;
-    }
     let (kept, aside) = if tab.is_some() { (lines, Vec::new()) } else { app.project_sections(lines) };
     let aside_count = aside.iter().filter(|l| project_tree::top_level(l)).count();
     // A drag belongs to the whole list, not to a tab's.
     let drag_here = tab.is_none() && app.project_drag.is_some();
-    let divider = !aside.is_empty() || (drag_here && app.project_drag.as_ref().is_some_and(|d| !d.pinned));
+    let divider = !aside.is_empty() || (drag_here && app.project_drag.as_ref().is_some_and(|d| !d.pinned && d.source_group.is_none()));
     let folded = app.settings.inactive_folded && !searching;
     let first_aside = aside.first().map(|line| first_root(app, line));
     let item = |line: &project_tree::Line, aside: bool| -> Shown {
@@ -372,42 +369,47 @@ pub(super) fn projects(app: &mut App, vs: &mut ViewState, ui: &mut Ui, rect: Rec
     let mut drop_line: Option<f32> = None;
     let mut drop_on_divider = false;
     let at = mouse.y - rect.y + offset;
-    let valid_drop = app.project_drag.as_ref().is_some_and(|d| {
+    let valid_drop = drag_here && rect.contains(mouse) && app.project_drag.as_ref().is_some_and(|d| {
         if d.pinned { at >= 0.0 && at < pinned_end } else { pinned_count == 0 || at >= pinned_end }
     });
-    let drop_group = if drag_here {
+    let orders_by_hand = app.orders_projects_by_hand();
+    let drag = app.project_drag.as_mut().filter(|_| valid_drop);
+    let drop_group = drag.as_ref().filter(|d| d.can_join_group).and_then(|drag| {
         items.iter().zip(&tops).find_map(|(shown, top)| {
             let Item::Group(folder, _) = &shown.kind else { return None };
-            let inside = at >= *top && at < *top + row_h;
-            inside.then(|| folder.clone())
+            let inside = at >= *top + row_h / 4.0 && at < *top + row_h * 3.0 / 4.0;
+            (inside && drag.source_group.as_ref() != Some(folder)).then(|| folder.clone())
         })
-    } else {
-        None
-    };
-    if let Some(drag) = app.project_drag.as_mut().filter(|_| drag_here && valid_drop) {
-        drag.group = drop_group.clone();
-    }
-    if let Some(drag) = app.project_drag.as_mut().filter(|_| drag_here && valid_drop) {
-        let below = divider_top.is_some_and(|d| at >= d);
-        let slots: Vec<(ProjectId, f32)> = items
-            .iter()
-            .zip(&tops)
-            .filter(|(s, _)| s.pinned == drag.pinned && s.aside == below && s.top.is_some())
-            .filter_map(|(s, top)| s.top.as_ref()?.0.first().map(|id| (*id, *top)))
-            .collect();
-        drag.aside = below;
-        if below && folded {
-            drag.before = first_aside;
-            drop_on_divider = true;
+    });
+    let mut group_sort = None;
+    if let Some(drag) = drag.filter(|_| drop_group.is_none()) {
+        if let Some(folder) = &drag.source_group {
+            if orders_by_hand {
+                group_sort = group_sort_target(&items, &tops, folder, at, row_h);
+                drop_line = group_sort.map(|(_, line_y)| rect.y + line_y - offset);
+            }
         } else {
-            let next = slots.iter().find(|(_, top)| top + row_h / 2.0 > at);
-            drag.before = next.map(|(id, _)| *id);
-            let end = if drag.pinned { pinned_end } else if below { y } else { divider_top.unwrap_or(y) };
-            let line_y = next.map_or(end, |(_, top)| *top) - ROW_SPACING / 2.0;
-            if below && slots.is_empty() {
+            let below = divider_top.is_some_and(|d| at >= d);
+            let slots: Vec<(ProjectId, f32)> = items
+                .iter()
+                .zip(&tops)
+                .filter(|(s, _)| s.pinned == drag.pinned && s.aside == below && s.top.is_some())
+                .filter_map(|(s, top)| s.top.as_ref()?.0.first().map(|id| (*id, *top)))
+                .collect();
+            drag.aside = below;
+            if below && folded {
+                drag.before = first_aside;
                 drop_on_divider = true;
             } else {
-                drop_line = Some(rect.y + line_y - offset);
+                let next = slots.iter().find(|(_, top)| top + row_h / 2.0 > at);
+                drag.before = next.map(|(id, _)| *id);
+                let end = if drag.pinned { pinned_end } else if below { y } else { divider_top.unwrap_or(y) };
+                let line_y = next.map_or(end, |(_, top)| *top) - ROW_SPACING / 2.0;
+                if below && slots.is_empty() {
+                    drop_on_divider = true;
+                } else {
+                    drop_line = Some(rect.y + line_y - offset);
+                }
             }
         }
     }
@@ -428,9 +430,17 @@ pub(super) fn projects(app: &mut App, vs: &mut ViewState, ui: &mut Ui, rect: Rec
             if row.bottom() < rect.y || row.y > rect.bottom() {
                 continue;
             }
+            let can_start_drag = dragged.is_none() && !searching && tab.is_none()
+                && ui.st.buttons[0] && (ui.mouse().y - ui.press_pos().y).abs() >= t.s(5.0);
+            let source = can_start_drag.then(|| match &shown.kind {
+                Item::Project(id, tree, None, group) if !shown.pinned && app.is_main_window() && !app.projects[tree.index].is_derived => {
+                    Some((vec![*id], app.projects[tree.index].url.clone(), true, group.clone()))
+                }
+                _ => shown.top.map(|(roots, path)| (roots, path, false, None)),
+            }).flatten();
             let r = match shown.kind {
                 // While searching it folds for the search only (#132); it is there for the projects found in it.
-                Item::Group(folder, members) => group_row(app, ui, &folder, &members, row, picks),
+                Item::Group(folder, members) => group_row(app, ui, &folder, &members, row, picks, drop_group.as_ref() == Some(&folder)),
                 Item::Project(id, tree, parent, group) => {
                     // While searching the arrows fold for the search only (#132); a project shown only because one
                     // found is inside it is dimmed, and what was found is marked in the names.
@@ -441,34 +451,38 @@ pub(super) fn projects(app: &mut App, vs: &mut ViewState, ui: &mut Ui, rect: Rec
                     project_row(app, ui, id, row, tree, nested && !shown.pinned, parent, group, dim, picks, pin)
                 }
                 Item::Divider => {
-                    divider_row(app, ui, row, aside_count, folded, drop_on_divider, !searching);
+                    if aside_count > 0 || drop_on_divider {
+                        divider_row(app, ui, row, aside_count, folded, drop_on_divider, !searching);
+                    }
                     continue;
                 }
             };
             if dragged == Some(r.id) {
                 ui.round(row, t.s(8.0), t.sidebar.alpha(0.55));
             }
-            // A top-level row that is pulled along starts a drag.
-            if let (Some((roots, path)), None, false, None) = (shown.top, dragged, searching, tab) {
-                if r.dragging && (ui.mouse().y - ui.press_pos().y).abs() >= t.s(5.0) {
-                    app.project_drag = Some(app::ProjectDrag { row: r.id, roots, path, before: None, aside: shown.aside, pinned: shown.pinned, group: None });
-                }
+            if let Some((roots, path, can_join_group, source_group)) = source.filter(|_| r.dragging) {
+                app.project_drag = Some(app::ProjectDrag { row: r.id, roots, path, before: None, aside: shown.aside,
+                    pinned: shown.pinned, can_join_group, source_group });
+                ui.request_repaint();
             }
         }
-        if let Some(line_y) = drop_line.filter(|_| dragging_pin || app.orders_projects_by_hand()) {
-            ui.round(Rect::new(rect.x + t.s(10.0), line_y - 1.0, rect.w - t.s(20.0), 2.0), 1.0, t.accent);
+        if let Some(line_y) = drop_line.filter(|_| dragging_pin || orders_by_hand) {
+            let left = t.s(if group_sort.is_some() { 28.0 } else { 10.0 });
+            ui.round(Rect::new(rect.x + left, line_y - 1.0, rect.w - left - t.s(10.0), 2.0), 1.0, t.accent);
         }
     });
     if drag_here {
         let released = matches!(ui.event, Some(Event::MouseUp { button: MouseButton::Left, .. })) || !ui.st.buttons[0];
         if released {
-            if let Some(drag) = app.project_drag.take() {
-                if !drag.pinned && drag.group.is_some() {
-                    app.move_projects_to_group(&drag.roots, drag.group.unwrap());
-                } else if !valid_drop {
-                    return;
+            if let Some(drag) = app.project_drag.take().filter(|_| valid_drop) {
+                if let Some(folder) = drop_group {
+                    app.move_projects_to_group(&drag.roots, folder);
                 } else if drag.pinned {
                     if let Some(&id) = drag.roots.first() { app.move_pinned_project(id, drag.before); }
+                } else if let Some(folder) = drag.source_group {
+                    if let (Some(&id), Some((before, _))) = (drag.roots.first(), group_sort) {
+                        app.move_project_within_group(id, &folder, before);
+                    }
                 } else {
                     if app.is_set_aside(&drag.path) != drag.aside {
                         app.set_aside(drag.path.clone(), drag.aside);
@@ -488,6 +502,25 @@ pub(super) fn projects(app: &mut App, vs: &mut ViewState, ui: &mut Ui, rect: Rec
         let text = l("No projects match", "没有匹配的项目");
         ui.label_with(Rect::new(rect.x, rect.y + t.s(12.0), rect.w, t.s(18.0)), &text, t.font(12.0), t.text3, Align::Center, Overflow::Ellipsis);
     }
+}
+
+/// The insertion point inside an expanded group. Descendants occupy space but do not offer their own slots.
+fn group_sort_target(
+    items: &[Shown], tops: &[f32], folder: &Path, at: f32, row_h: f32,
+) -> Option<(Option<ProjectId>, f32)> {
+    let header = items.iter().position(|shown| matches!(&shown.kind, Item::Group(path, _) if path == folder))?;
+    let rows = items.iter().zip(tops).skip(header + 1)
+        .take_while(|(shown, _)| !shown.pinned && shown.top.is_none() && matches!(shown.kind, Item::Project(..)));
+    let (_, last) = rows.clone().last()?;
+    let end = last + row_h + ROW_SPACING;
+    if at < tops[header] + row_h || at >= end {
+        return None;
+    }
+    let next = rows.filter_map(|(shown, &top)| match &shown.kind {
+        Item::Project(id, _, None, Some(group)) if group == folder => Some((*id, top)),
+        _ => None,
+    }).find(|(_, top)| at < top + row_h / 2.0);
+    Some((next.map(|(id, _)| id), next.map_or(end, |(_, top)| top) - ROW_SPACING / 2.0))
 }
 
 enum Item {
@@ -627,7 +660,7 @@ fn divider_row(app: &mut App, ui: &mut Ui, row: Rect, count: usize, folded: bool
 }
 
 /// A plain folder the user added, with its repositories under it (#32): it folds them away, and counts their changes.
-fn group_row(app: &mut App, ui: &mut Ui, folder: &Path, members: &[usize], row: Rect, picks: Picks) -> Response {
+fn group_row(app: &mut App, ui: &mut Ui, folder: &Path, members: &[usize], row: Rect, picks: Picks, drop_here: bool) -> Response {
     let t = ui.theme;
     let collapsed = app.is_group_collapsed(folder);
     let searching = !picks.query.is_empty();
@@ -637,15 +670,7 @@ fn group_row(app: &mut App, ui: &mut Ui, folder: &Path, members: &[usize], row: 
     let key = project_tree::key(folder);
     let selected = app.group_in_view().is_some_and(|g| project_tree::key(&g) == key);
     let r = ui.interact(Id::new("group-row").with(&key), row);
-    let drop_target = app.project_drag.as_ref().is_some_and(|drag| {
-        !drag.pinned
-            && drag.row != r.id
-            && drag.group.as_ref().is_some_and(|target| project_tree::key(target) == key)
-    });
-    if drop_target {
-        if let Some(drag) = app.project_drag.as_mut() {
-            drag.group = Some(folder.to_path_buf());
-        }
+    if drop_here {
         ui.round(row, t.s(8.0), t.accent.alpha(0.18));
     } else if picks.lit(&key, selected) {
         ui.round(row, t.s(8.0), t.selection);
@@ -1273,6 +1298,29 @@ pub fn git_missing(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, area
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn group_sort_uses_member_boundaries_and_stops_at_the_next_block() {
+        let folder = PathBuf::from("diffcode-group:team");
+        let row_h = 40.0;
+        let step = row_h + ROW_SPACING;
+        let row = project_tree::Row { index: 0, depth: 1, has_children: false, parent: None };
+        let shown = |kind, top| Shown { kind, aside: true, pinned: false, top, key: String::new() };
+        let items = [
+            shown(Item::Group(folder.clone(), vec![0, 2]), None),
+            shown(Item::Project(1, row, None, Some(folder.clone())), None),
+            shown(Item::Project(2, row, Some(1), None), None),
+            shown(Item::Project(3, row, None, Some(folder.clone())), None),
+            shown(Item::Project(4, row, None, None), Some((vec![4], PathBuf::from("outside")))),
+        ];
+        let tops = [0.0, step, 2.0 * step, 3.0 * step, 4.0 * step];
+        let target = |at| group_sort_target(&items, &tops, &folder, at, row_h);
+        assert_eq!(target(step + 1.0), Some((Some(1), step - ROW_SPACING / 2.0)));
+        assert_eq!(target(2.0 * step + row_h / 2.0), Some((Some(3), 3.0 * step - ROW_SPACING / 2.0)));
+        assert_eq!(target(3.0 * step + row_h - 1.0), Some((None, 4.0 * step - ROW_SPACING / 2.0)));
+        assert_eq!(target(4.0 * step), None);
+        assert_eq!(target(row_h / 2.0), None);
+    }
 
     /// The divider goes where it is dragged, from a row and a half down to the file tree's bar.
     #[test]

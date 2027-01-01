@@ -286,6 +286,26 @@ mod tests {
     }
 
     #[test]
+    fn sorting_group_members_keeps_the_group_in_place_and_saves_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = dir.path().join("settings.ini");
+        let folder = PathBuf::from("diffcode-group:team");
+        let paths = ["first", "outside", "first/child", "second", "third"].map(|name| dir.path().join(name));
+        let mut app = App::new(Settings::load(&settings));
+        let [first, outside, child, second, third] = paths.clone().map(|path| app.install(path));
+        app.settings.groups.push(folder.clone());
+        for i in [0, 3, 4] {
+            app.settings.manual_group_members.insert(project_tree::key(&paths[i]), project_tree::key(&folder));
+        }
+
+        app.move_project_within_group(third, &folder, Some(first));
+        app.move_project_within_group(first, &folder, None);
+        app.move_project_within_group(first, &folder, Some(outside));
+        assert_eq!(app.group_projects(&folder), [third, second, first, child]);
+        assert_eq!(Settings::load(&settings).projects, [4, 1, 2, 3, 0].map(|i| paths[i].clone()));
+    }
+
+    #[test]
     fn manual_group_keeps_its_name_and_members_across_launches() {
         let dir = tempfile::tempdir().unwrap();
         let settings = dir.path().join("settings.ini");

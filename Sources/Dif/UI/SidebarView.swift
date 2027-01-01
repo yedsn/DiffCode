@@ -275,7 +275,8 @@ struct SidebarView: View {
                         RoundedRectangle(cornerRadius: 1)
                             .fill(Color.difAccent)
                             .frame(height: 2)
-                            .padding(.horizontal, 2)
+                            .padding(.leading, drag?.sourceGroup == nil ? 2 : 20)
+                            .padding(.trailing, 2)
                             .offset(y: y - 1)
                             .allowsHitTesting(false)
                     }
@@ -328,7 +329,10 @@ struct SidebarView: View {
             case .line(let item, let aside):
                 let root = ProjectTree.isTopLevel(item.line) ? store.blockRoots(item.line).first : nil
                 let group: String? = if case .group = item.line { store.lineKey(item.line) } else { nil }
-                layout.slots.append(.init(top: y, aside: aside, root: root, group: group))
+                let member: UUID? = if case .project(let row) = item.line, row.depth == 1, row.parent == nil {
+                    store.projects[row.index].id
+                } else { nil }
+                layout.slots.append(.init(top: y, aside: aside, root: root, group: group, member: member))
             }
             y += entry.height + Self.rowSpacing
         }
@@ -353,7 +357,8 @@ struct SidebarView: View {
     }
 
     static func dropTarget(at y: CGFloat, in layout: ListLayout, pinned: Bool,
-                           canReorder: Bool = true, canJoinGroup: Bool = false, sourceGroup: String? = nil) -> DropTarget? {
+                           canReorder: Bool = true, canJoinGroup: Bool = false, sourceGroup: String? = nil,
+                           canSortInGroup: Bool = false) -> DropTarget? {
         if pinned {
             guard y >= 0, y < layout.pinnedEnd else { return nil }
             let next = layout.pinnedSlots.first { $0.top + Self.rowHeight / 2 > y }
@@ -367,6 +372,19 @@ struct SidebarView: View {
         }) {
             return DropTarget(before: nil, aside: slot.aside, lineY: nil, onDivider: false, group: slot.group)
         }
+        if let sourceGroup, canSortInGroup,
+           let headerIndex = layout.slots.firstIndex(where: { $0.group == sourceGroup }) {
+            let header = layout.slots[headerIndex]
+            let rows = layout.slots.dropFirst(headerIndex + 1).prefix { $0.aside == header.aside && $0.root == nil && $0.group == nil }
+            if let last = rows.last {
+                let end = last.top + rowHeight + rowSpacing
+                if y >= header.top + rowHeight, y < end {
+                    let next = rows.first { $0.member != nil && y < $0.top + rowHeight / 2 }
+                    return DropTarget(before: next?.member, aside: header.aside,
+                                      lineY: (next?.top ?? end) - rowSpacing / 2, onDivider: false)
+                }
+            }
+        }
         guard canReorder else { return nil }
         return dropTarget(at: y, in: layout)
     }
@@ -375,7 +393,8 @@ struct SidebarView: View {
         if let clip = listScroll.scrollView?.contentView,
            !CGRect(origin: .zero, size: clip.bounds.size).contains(pointer) { return nil }
         return Self.dropTarget(at: pointer.y + listScroll.offset, in: layout, pinned: drag.pinned,
-                               canReorder: drag.canReorder, canJoinGroup: drag.canJoinGroup, sourceGroup: drag.sourceGroup)
+                               canReorder: drag.canReorder, canJoinGroup: drag.canJoinGroup, sourceGroup: drag.sourceGroup,
+                               canSortInGroup: store.ordersProjectsByHand)
     }
 
     private func dragChanged(_ value: DragGesture.Value, entries: [ListEntry], searching: Bool) {
@@ -432,6 +451,10 @@ struct SidebarView: View {
         }
         if drag.pinned {
             store.movePinnedProject(drag.key, before: target.before.flatMap { store.project($0)?.key })
+            return
+        }
+        if let group = drag.sourceGroup, let id = drag.roots.first {
+            store.moveProject(id, withinGroup: group, before: target.before)
             return
         }
         if store.isSetAside(drag.key) != target.aside { store.setAside(drag.key, target.aside) }
@@ -655,7 +678,7 @@ private enum ListEntry: Identifiable {
     }
 }
 
-/// A top-level project or group dragged in the list (#64).
+/// A project or group dragged in the list.
 private struct ListDrag {
     /// The entry dragged, dimmed meanwhile.
     var entryID: String
@@ -681,6 +704,8 @@ struct ListLayout {
         /// For a top-level line, the first project its block moves with; nil for a line under another.
         var root: UUID?
         var group: String?
+        /// A repository directly inside a group. Nested repositories and worktrees follow it.
+        var member: UUID?
     }
 
     var folded: Bool
