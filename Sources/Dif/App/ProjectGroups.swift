@@ -17,18 +17,39 @@ extension AppStore {
                                  membership: manualGroupMembers, emptyGroups: empty)
     }
 
-    var manualGroups: [String] { projectGroups.filter(Self.isManualGroup) }
-
     func canAssignProjectGroup(_ project: Project) -> Bool {
         guard isMainWindow, !project.isDerived, let index = projects.firstIndex(where: { $0.id == project.id }) else { return false }
         return projectParents[index] == nil
     }
 
+    func projectsForGroupAssignment(_ keys: Set<String>) -> [Project] {
+        guard isMainWindow else { return [] }
+        let parents = projectParents
+        return projects.indices.compactMap { index in
+            let project = projects[index]
+            return parents[index] == nil && !project.isDerived && keys.contains(project.key) ? project : nil
+        }
+    }
+
     func assign(_ project: Project, toGroup folder: String?) {
+        if let folder {
+            assignProjects([project.key], toGroup: folder)
+            return
+        }
         guard canAssignProjectGroup(project) else { return }
-        if let folder, !manualGroups.contains(folder) { return }
-        manualGroupMembers[project.key] = folder
-        if let folder { selectGroup(folder) } else { select(project) }
+        manualGroupMembers[project.key] = nil
+        select(project)
+        updateDormancy()
+        persistProjects()
+    }
+
+    func assignProjects(_ keys: Set<String>, toGroup folder: String) {
+        guard projectGroups.contains(folder) else { return }
+        let moved = projectsForGroupAssignment(keys).filter { projectGroupIndex(for: $0.key).map { projectGroups[$0] } != folder }
+        guard !moved.isEmpty else { return }
+        for project in moved { manualGroupMembers[project.key] = folder }
+        collapsedProjects.remove(folder)
+        selectGroup(folder)
         updateDormancy()
         persistProjects()
     }

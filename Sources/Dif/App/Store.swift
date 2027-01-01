@@ -462,7 +462,10 @@ final class AppStore {
         defaults.set(currentProject?.key, forKey: "selectedProject")
         // A group whose repositories have all been removed goes with the last of them.
         let paths = projects.map(\.key)
-        projectGroups.removeAll { folder in !Self.isManualGroup(folder) && !paths.contains { $0.hasPrefix(folder + "/") } }
+        let assignedGroups = Set(paths.compactMap { manualGroupMembers[$0] })
+        projectGroups.removeAll { folder in
+            !Self.isManualGroup(folder) && !assignedGroups.contains(folder) && !paths.contains { $0.hasPrefix(folder + "/") }
+        }
         defaults.set(projectGroups, forKey: "projectGroups")
         projectGroupNames = projectGroupNames.filter { projectGroups.contains($0.key) }
         manualGroupMembers = manualGroupMembers.filter { paths.contains($0.key) && projectGroups.contains($0.value) }
@@ -832,7 +835,7 @@ final class AppStore {
             return
         }
         let paths = projects.map(\.key)
-        for project in projects where project.key.hasPrefix(folder + "/") { project.refresh() }
+        for project in groupProjects(folder) { project.refresh() }
         Task { @MainActor in
             // A folder on another computer (#13) is kept by its address.
             let found = await Git.repositories(for: URL(projectKey: folder), depth: self.settings.scanDepth)

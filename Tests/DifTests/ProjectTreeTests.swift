@@ -87,6 +87,36 @@ final class ProjectTreeTests: XCTestCase {
         XCTAssertEqual(lines.count, 5)
     }
 
+    @MainActor func testBatchGroupAssignmentKeepsNestedProjectsWithTheirParent() {
+        let defaults = UserDefaults.standard
+        let savedKeys = ["projects", "selectedProject", "projectGroups", "projectGroupNames", "manualGroupMembers",
+                         "removedProjects", "collapsedProjects", "setAsideProjects", "pinnedProjects", "setAsideFolded", "railLessUsed"]
+        let saved = savedKeys.map { ($0, defaults.object(forKey: $0)) }
+        defer { for (key, value) in saved { defaults.set(value, forKey: key) } }
+
+        let source = "diffcode-group:source"
+        let target = "/project-tree-test/team"
+        let paths = ["/project-tree-test/api", "/project-tree-test/api/plugin", "/project-tree-test/web", target + "/tools"]
+        let projects = paths.map { Project(url: URL(fileURLWithPath: $0)) }
+        projects.forEach { $0.needsAccess = true }
+        let store = AppStore()
+        store.projects = projects
+        store.projectGroups = [source, target]
+        store.manualGroupMembers[paths[0]] = source
+        store.collapsedProjects.insert(target)
+
+        store.assignProjects(Set(paths.prefix(3)), toGroup: target)
+
+        XCTAssertEqual(store.manualGroupMembers, [paths[0]: target, paths[2]: target])
+        XCTAssertEqual(Set(store.groupProjects(target).map(\.key)), Set(paths))
+        XCTAssertFalse(store.collapsedProjects.contains(target))
+        XCTAssertEqual(defaults.dictionary(forKey: "manualGroupMembers") as? [String: String], store.manualGroupMembers)
+
+        store.projects.removeLast()
+        store.persistProjects()
+        XCTAssertTrue(store.projectGroups.contains(target), "the folder group still has explicitly assigned projects")
+    }
+
     @MainActor func testReorderingKeepsSavedOrderWithinEachParentOrGroup() {
         let paths = ["/g/api", "/solo", "/g/api/plugin", "/g/web", "/g-2/x", "/elsewhere/topic", "/g/web/pkgs/tool"]
         let projects = paths.map { Project(url: URL(fileURLWithPath: $0)) }
@@ -175,6 +205,30 @@ final class ProjectTreeTests: XCTestCase {
         layout.end = below
         let onto = SidebarView.dropTarget(at: step * 2 + 4, in: layout)
         XCTAssertEqual(onto, DropTarget(before: ids[2], aside: true, lineY: nil, onDivider: true))
+    }
+
+    func testProjectDropDistinguishesGroupHeadersFromSortingAndLessUsed() {
+        let row = SidebarView.rowHeight
+        let step = row + SidebarView.rowSpacing
+        let folder = "/projects/team"
+        let emptyGroup = "diffcode-group:empty"
+        let first = UUID()
+        var layout = ListLayout(folded: false, firstAside: nil)
+        layout.slots = [.init(top: 0, aside: false, root: first, group: folder),
+                        .init(top: step, aside: false, root: nil, group: emptyGroup)]
+        layout.dividerTop = 2 * step
+        layout.end = 2 * step + SidebarView.dividerHeight
+
+        let group = SidebarView.dropTarget(at: row / 2, in: layout, pinned: false, canJoinGroup: true)
+        XCTAssertEqual(group?.group, folder)
+        XCTAssertNil(group?.lineY)
+        XCTAssertEqual(SidebarView.dropTarget(at: step + row / 2, in: layout, pinned: false,
+                                              canJoinGroup: true)?.group, emptyGroup)
+        XCTAssertEqual(SidebarView.dropTarget(at: 1, in: layout, pinned: false, canJoinGroup: true)?.before, first)
+        XCTAssertNil(SidebarView.dropTarget(at: row / 2, in: layout, pinned: false, canReorder: false,
+                                            canJoinGroup: true, sourceGroup: folder))
+        XCTAssertEqual(SidebarView.dropTarget(at: 2 * step + 1, in: layout, pinned: false,
+                                              canJoinGroup: true)?.onDivider, true)
     }
 
     /// A plain folder the user added groups the repositories in it, wherever they are in the list, one level in;

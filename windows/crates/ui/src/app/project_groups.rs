@@ -153,6 +153,33 @@ impl App {
         self.open_choice_menu(at, items);
     }
 
+    pub fn show_picked_project_group_choices(&mut self, keys: &std::collections::HashSet<String>, at: Point) {
+        let ids: Vec<ProjectId> = self
+            .projects
+            .iter()
+            .filter(|p| keys.contains(&project_tree::key(&p.url)) && self.can_move_to_project_group(p.id))
+            .map(|p| p.id)
+            .collect();
+        if ids.is_empty() {
+            return;
+        }
+        let items: Vec<_> = self
+            .settings
+            .groups
+            .iter()
+            .filter(|folder| is_manual(folder))
+            .map(|folder| {
+                let folder = folder.clone();
+                let selected = ids.iter().all(|id| self.group_of_project(*id).is_some_and(|i| self.settings.groups[i] == folder));
+                let moved = ids.clone();
+                MenuItem::new(self.group_name(&folder), move |app| app.move_projects_to_group(&moved, folder.clone())).checked(selected)
+            })
+            .collect();
+        if !items.is_empty() {
+            self.open_choice_menu(at, items);
+        }
+    }
+
     pub fn leave_manual_group(&mut self, id: ProjectId) {
         if self.can_leave_manual_group(id) {
             self.move_to_project_group(id, None);
@@ -190,7 +217,7 @@ impl App {
     }
 
     pub fn move_projects_to_group(&mut self, ids: &[ProjectId], folder: PathBuf) {
-        if !is_manual(&folder) || !self.settings.groups.contains(&folder) {
+        if !self.settings.groups.contains(&folder) {
             return;
         }
         for id in ids {

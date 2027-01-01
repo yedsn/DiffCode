@@ -375,6 +375,18 @@ pub(super) fn projects(app: &mut App, vs: &mut ViewState, ui: &mut Ui, rect: Rec
     let valid_drop = app.project_drag.as_ref().is_some_and(|d| {
         if d.pinned { at >= 0.0 && at < pinned_end } else { pinned_count == 0 || at >= pinned_end }
     });
+    let drop_group = if drag_here {
+        items.iter().zip(&tops).find_map(|(shown, top)| {
+            let Item::Group(folder, _) = &shown.kind else { return None };
+            let inside = at >= *top && at < *top + row_h;
+            inside.then(|| folder.clone())
+        })
+    } else {
+        None
+    };
+    if let Some(drag) = app.project_drag.as_mut().filter(|_| drag_here && valid_drop) {
+        drag.group = drop_group.clone();
+    }
     if let Some(drag) = app.project_drag.as_mut().filter(|_| drag_here && valid_drop) {
         let below = divider_top.is_some_and(|d| at >= d);
         let slots: Vec<(ProjectId, f32)> = items
@@ -450,11 +462,13 @@ pub(super) fn projects(app: &mut App, vs: &mut ViewState, ui: &mut Ui, rect: Rec
     if drag_here {
         let released = matches!(ui.event, Some(Event::MouseUp { button: MouseButton::Left, .. })) || !ui.st.buttons[0];
         if released {
-            if let Some(drag) = app.project_drag.take().filter(|_| valid_drop) {
-                if drag.pinned {
+            if let Some(drag) = app.project_drag.take() {
+                if !drag.pinned && drag.group.is_some() {
+                    app.move_projects_to_group(&drag.roots, drag.group.unwrap());
+                } else if !valid_drop {
+                    return;
+                } else if drag.pinned {
                     if let Some(&id) = drag.roots.first() { app.move_pinned_project(id, drag.before); }
-                } else if let Some(folder) = drag.group {
-                    app.move_projects_to_group(&drag.roots, folder);
                 } else {
                     if app.is_set_aside(&drag.path) != drag.aside {
                         app.set_aside(drag.path.clone(), drag.aside);
@@ -624,7 +638,9 @@ fn group_row(app: &mut App, ui: &mut Ui, folder: &Path, members: &[usize], row: 
     let selected = app.group_in_view().is_some_and(|g| project_tree::key(&g) == key);
     let r = ui.interact(Id::new("group-row").with(&key), row);
     let drop_target = app.project_drag.as_ref().is_some_and(|drag| {
-        !drag.pinned && drag.row != r.id && r.hovered && app.is_manual_group(folder)
+        !drag.pinned
+            && drag.row != r.id
+            && drag.group.as_ref().is_some_and(|target| project_tree::key(target) == key)
     });
     if drop_target {
         if let Some(drag) = app.project_drag.as_mut() {
@@ -710,7 +726,12 @@ fn picked_menu(app: &mut App, key: &str, picks: Picks, at: Point) -> bool {
         lf!("Remove {n} Projects from DiffCode…", "从 DiffCode 中移除 {n} 个项目…")
     };
     let keys = picks.picked.clone();
-    app.open_menu(at, vec![MenuItem::new(title, move |app| app.remove_picked_projects(keys))]);
+    let group_keys = picks.picked.clone();
+    app.open_menu(at, vec![
+        MenuItem::new(l("Move to Group…", "移到分组…"), move |app| app.show_picked_project_group_choices(&group_keys, at)),
+        MenuItem::separator(),
+        MenuItem::new(title, move |app| app.remove_picked_projects(keys)),
+    ]);
     true
 }
 

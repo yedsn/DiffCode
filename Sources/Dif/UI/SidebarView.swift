@@ -9,7 +9,7 @@ struct SidebarView: View {
     @State private var projectsFocus = ListFocus()
     /// Bumped to bring the selected project into sight in the list, once a search ends.
     @State private var revealToken = 0
-    /// A top-level project or group being dragged in the list (#64), once it has moved.
+    /// A project or group being dragged in the list, once it has moved.
     @State private var drag: ListDrag?
     /// The press being dragged did not start on a top-level row: it moves nothing.
     @State private var ignoringDrag = false
@@ -196,13 +196,13 @@ struct SidebarView: View {
         }
         if !pinned.isEmpty { entries.append(.pinnedDivider) }
         entries += parts.kept.map { .line(ProjectLineItem(line: $0, store: store), aside: false) }
-        if !parts.aside.isEmpty || drag?.pinned == false { entries.append(.divider) }
+        if !parts.aside.isEmpty || drag?.canReorder == true && drag?.pinned == false { entries.append(.divider) }
         if !folded { entries += parts.aside.map { ListEntry.line(ProjectLineItem(line: $0, store: store), aside: true) } }
         // The rows picked with ⌘ or ⇧ (#121), of those shown.
         let shown = entries.compactMap { entry -> String? in if case .line(let item, _) = entry { return store.lineKey(item.line) } else { return nil } }
         let picked = store.projectPicks.picked(in: shown)
         let layout = listLayout(entries, folded: folded, firstAside: parts.aside.first.flatMap { store.blockRoots($0).first })
-        let target = drag.flatMap { Self.dropTarget(at: $0.pointer.y + listScroll.offset, in: layout, pinned: $0.pinned) }
+        let target = drag.flatMap { dropTarget(for: $0, at: $0.pointer, in: layout) }
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: Self.rowSpacing) {
@@ -227,13 +227,14 @@ struct SidebarView: View {
                         case .divider:
                             SetAsideDivider(count: asideCount, folded: folded, dropHere: target?.onDivider == true, canFold: !searching)
                                 .frame(height: Self.dividerHeight)
+                                .opacity(asideCount > 0 || target?.aside == true ? 1 : 0)
                                 .id(entry.id)
                         case .line(let item, _):
                             switch item.line {
                             case .group(let index, let members):
                                 // While searching it folds for the search only (#132); it is there for the projects found in it.
                                 GroupRow(folder: everyGroup[index], members: members, query: query,
-                                         focusesList: tab == nil, shown: shown, picked: picked)
+                                         focusesList: tab == nil, shown: shown, picked: picked, dropHere: target?.group == everyGroup[index])
                                     .frame(height: Self.rowHeight)
                                     .opacity(query.isEmpty ? 1 : 0.5)
                                     .opacity(drag?.entryID == entry.id ? 0.45 : 1)
@@ -282,10 +283,9 @@ struct SidebarView: View {
                 .background(alignment: .topLeading) {
                     ScrollProbeView { listScroll.probe = $0 }.frame(width: 1, height: 1)
                 }
-                // A top-level row pulled along moves it: up or down among the others, and across the divider.
                 .simultaneousGesture(DragGesture(minimumDistance: 5, coordinateSpace: .named(Self.listSpace))
-                    .onChanged { value in dragChanged(value, entries: entries, layout: layout, searching: searching || tab != nil) }
-                    .onEnded { _ in dragEnded(layout: layout) })
+                    .onChanged { value in dragChanged(value, entries: entries, searching: searching || tab != nil) }
+                    .onEnded { value in dragEnded(at: value.location, layout: layout) })
                 .padding(.horizontal, 8)
                 .padding(.bottom, Self.bottomPadding)
             }
@@ -327,7 +327,8 @@ struct SidebarView: View {
                 layout.dividerTop = y
             case .line(let item, let aside):
                 let root = ProjectTree.isTopLevel(item.line) ? store.blockRoots(item.line).first : nil
-                layout.slots.append(.init(top: y, aside: aside, root: root))
+                let group: String? = if case .group = item.line { store.lineKey(item.line) } else { nil }
+                layout.slots.append(.init(top: y, aside: aside, root: root, group: group))
             }
             y += entry.height + Self.rowSpacing
         }
@@ -351,7 +352,8 @@ struct SidebarView: View {
         return DropTarget(before: next?.root, aside: below, lineY: (next?.top ?? end) - rowSpacing / 2, onDivider: false)
     }
 
-    static func dropTarget(at y: CGFloat, in layout: ListLayout, pinned: Bool) -> DropTarget? {
+    static func dropTarget(at y: CGFloat, in layout: ListLayout, pinned: Bool,
+                           canReorder: Bool = true, canJoinGroup: Bool = false, sourceGroup: String? = nil) -> DropTarget? {
         if pinned {
             guard y >= 0, y < layout.pinnedEnd else { return nil }
             let next = layout.pinnedSlots.first { $0.top + Self.rowHeight / 2 > y }
@@ -359,13 +361,27 @@ struct SidebarView: View {
                               lineY: (next?.top ?? layout.pinnedEnd) - Self.rowSpacing / 2, onDivider: false)
         }
         guard layout.pinnedEnd == 0 || y >= layout.pinnedEnd else { return nil }
+        // The middle of a group accepts projects. Its edges still accept sort drops.
+        if canJoinGroup, let slot = layout.slots.first(where: {
+            $0.group != nil && $0.group != sourceGroup && y >= $0.top + rowHeight / 4 && y < $0.top + rowHeight * 3 / 4
+        }) {
+            return DropTarget(before: nil, aside: slot.aside, lineY: nil, onDivider: false, group: slot.group)
+        }
+        guard canReorder else { return nil }
         return dropTarget(at: y, in: layout)
     }
 
-    private func dragChanged(_ value: DragGesture.Value, entries: [ListEntry], layout: ListLayout, searching: Bool) {
+    private func dropTarget(for drag: ListDrag, at pointer: CGPoint, in layout: ListLayout) -> DropTarget? {
+        if let clip = listScroll.scrollView?.contentView,
+           !CGRect(origin: .zero, size: clip.bounds.size).contains(pointer) { return nil }
+        return Self.dropTarget(at: pointer.y + listScroll.offset, in: layout, pinned: drag.pinned,
+                               canReorder: drag.canReorder, canJoinGroup: drag.canJoinGroup, sourceGroup: drag.sourceGroup)
+    }
+
+    private func dragChanged(_ value: DragGesture.Value, entries: [ListEntry], searching: Bool) {
         if drag == nil {
             guard !ignoringDrag else { return }
-            // Only a top-level row, and not while searching.
+            // Only rows in the unfiltered list participate.
             let y = value.startLocation.y + listScroll.offset
             var top: CGFloat = 0
             var pressed: ListEntry?
@@ -379,8 +395,19 @@ struct SidebarView: View {
                 return
             }
             switch pressed {
-            case .line(let item, _) where ProjectTree.isTopLevel(item.line):
-                drag = ListDrag(entryID: pressed.id, roots: store.blockRoots(item.line), key: store.lineKey(item.line), pointer: value.location)
+            case .line(let item, _):
+                let canReorder = ProjectTree.isTopLevel(item.line)
+                let canJoinGroup: Bool = if case .project(let row) = item.line {
+                    store.isMainWindow && row.parent == nil && !store.projects[row.index].isDerived
+                } else { false }
+                guard canReorder || canJoinGroup else {
+                    ignoringDrag = true
+                    return
+                }
+                let key = store.lineKey(item.line)
+                let sourceGroup = canJoinGroup ? store.projectGroupIndex(for: key).map { store.projectGroups[$0] } : nil
+                drag = ListDrag(entryID: pressed.id, roots: store.blockRoots(item.line), key: key, pointer: value.location,
+                                canReorder: canReorder, canJoinGroup: canJoinGroup, sourceGroup: sourceGroup)
             case .pinned(let project) where project.worktreeOf == nil:
                 drag = ListDrag(entryID: pressed.id, roots: [], key: project.key, pointer: value.location, pinned: true)
             default:
@@ -392,13 +419,17 @@ struct SidebarView: View {
         drag?.pointer = value.location
     }
 
-    private func dragEnded(layout: ListLayout) {
+    private func dragEnded(at pointer: CGPoint, layout: ListLayout) {
         ignoringDrag = false
         listScroll.timer?.invalidate()
         listScroll.timer = nil
         guard let drag else { return }
         self.drag = nil
-        guard let target = Self.dropTarget(at: drag.pointer.y + listScroll.offset, in: layout, pinned: drag.pinned) else { return }
+        guard let target = dropTarget(for: drag, at: pointer, in: layout) else { return }
+        if let group = target.group {
+            store.assignProjects([drag.key], toGroup: group)
+            return
+        }
         if drag.pinned {
             store.movePinnedProject(drag.key, before: target.before.flatMap { store.project($0)?.key })
             return
@@ -635,6 +666,9 @@ private struct ListDrag {
     /// The pointer, in the list's visible part.
     var pointer: CGPoint
     var pinned = false
+    var canReorder = true
+    var canJoinGroup = false
+    var sourceGroup: String?
     /// Bumped as the list scrolls along under a still pointer.
     var tick = 0
 }
@@ -646,6 +680,7 @@ struct ListLayout {
         var aside: Bool
         /// For a top-level line, the first project its block moves with; nil for a line under another.
         var root: UUID?
+        var group: String?
     }
 
     var folded: Bool
@@ -666,6 +701,7 @@ struct DropTarget: Equatable {
     var aside: Bool
     var lineY: CGFloat?
     var onDivider: Bool
+    var group: String?
 }
 
 /// What a drag in the projects' list reads as it goes, without making the list draw again.
@@ -771,6 +807,7 @@ private struct GroupRow: View {
     /// Every row of the list (their keys), and those picked together (#121).
     var shown: [String] = []
     var picked: Set<String> = []
+    var dropHere = false
     @Environment(AppStore.self) private var store
     @State private var hovering = false
 
@@ -821,8 +858,9 @@ private struct GroupRow: View {
         }
         .padding(.horizontal, 8)
         .frame(maxHeight: .infinity)
-        .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
-            .fill((picked.isEmpty ? isSelected : picked.contains(folder)) ? Color.difSelection : (hovering ? Color.difHover : Color.clear)))
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(
+            dropHere ? Color.difAccent.opacity(0.23) : (picked.isEmpty ? isSelected : picked.contains(folder))
+                ? Color.difSelection : (hovering ? Color.difHover : Color.clear)))
         .contentShape(Rectangle())
         // A click shows the changes of all its repositories; the arrow folds them away in the list.
         .onTapGesture {
@@ -833,7 +871,7 @@ private struct GroupRow: View {
         .help(AppStore.isManualGroup(folder) ? store.projectGroupName(folder) : folder)
         .contextMenu {
             if picked.contains(folder), !store.removableProjects(picked).isEmpty {
-                RemovePickedButton(picked: picked)
+                PickedProjectMenu(picked: picked)
             } else {
                 menu(collapsed: collapsed)
             }
@@ -867,11 +905,16 @@ private struct GroupRow: View {
 }
 
 /// All a right-click inside several picked rows offers (#121).
-private struct RemovePickedButton: View {
+private struct PickedProjectMenu: View {
     let picked: Set<String>
     @Environment(AppStore.self) private var store
 
     var body: some View {
+        let projects = store.projectsForGroupAssignment(picked)
+        if !projects.isEmpty, !store.projectGroups.isEmpty {
+            MoveToProjectGroupMenu(projects: projects)
+            Divider()
+        }
         let count = store.removableProjects(picked).count
         Button(count == 1 ? L("Remove 1 Project from \(appName)…", "从 \(appName) 中移除 1 个项目…")
                : L("Remove \(count) Projects from \(appName)…", "从 \(appName) 中移除 \(count) 个项目…"), role: .destructive) {
@@ -1092,7 +1135,7 @@ private struct ProjectRow: View {
                 Button(L("Move Down", "下移")) { store.stepPinnedProject(project.key, by: 1) }.disabled(!canMoveDown)
             } else if !pinnedEntry {
                 if picked.contains(project.key), !store.removableProjects(picked).isEmpty {
-                    RemovePickedButton(picked: picked)
+                    PickedProjectMenu(picked: picked)
                 } else {
                     menu(collapsed: collapsed)
                 }
@@ -1166,15 +1209,26 @@ struct ProjectGroupMembershipMenu: View {
     @Environment(AppStore.self) private var store
 
     var body: some View {
-        if store.canAssignProjectGroup(project), !store.manualGroups.isEmpty {
-            Menu(L("Move to Project Group", "移到项目分组")) {
-                ForEach(store.manualGroups, id: \.self) { group in
-                    Button(store.projectGroupName(group)) { store.assign(project, toGroup: group) }
-                        .disabled(store.manualGroupMembers[project.key] == group)
-                }
-            }
+        if store.canAssignProjectGroup(project), !store.projectGroups.isEmpty {
+            MoveToProjectGroupMenu(projects: [project])
             if store.manualGroupMembers[project.key] != nil {
                 Button(L("Remove from Project Group", "移出项目分组")) { store.assign(project, toGroup: nil) }
+            }
+        }
+    }
+}
+
+private struct MoveToProjectGroupMenu: View {
+    let projects: [Project]
+    @Environment(AppStore.self) private var store
+
+    var body: some View {
+        let currentGroups = Set(projects.map { project in store.projectGroupIndex(for: project.key).map { store.projectGroups[$0] } })
+        let keys = Set(projects.map(\.key))
+        Menu(L("Move to Project Group", "移到项目分组")) {
+            ForEach(store.projectGroups, id: \.self) { group in
+                Button(store.projectGroupName(group)) { store.assignProjects(keys, toGroup: group) }
+                    .disabled(currentGroups == [group])
             }
         }
     }
