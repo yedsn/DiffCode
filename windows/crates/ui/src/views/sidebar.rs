@@ -304,7 +304,9 @@ pub(super) fn projects(app: &mut App, vs: &mut ViewState, ui: &mut Ui, rect: Rec
     let can_pin = tab.is_none() && app.shows_pinned_projects();
     let mut items = if can_pin && !searching { pinned_rows(app) } else { Vec::new() };
     let pinned_count = items.len();
-    let selected_in_pins = app.selected_pinned == app.selected && items.iter().any(|item| {
+    let selected_in_pins = app.selected_pinned.is_some()
+        && app.selected_pinned == app.selected
+        && items.iter().any(|item| {
         matches!(item.kind, Item::Project(id, ..) if app.selected == Some(id))
     });
     let first_pin = items.iter().find_map(|s| s.top.as_ref().and_then(|(ids, _)| ids.first().copied()));

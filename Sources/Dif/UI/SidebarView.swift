@@ -191,7 +191,9 @@ struct SidebarView: View {
             entries.append(.pinned(block.project))
             entries += block.worktrees.map { .pinned($0) }
         }
-        let selectedInPins = store.selectedPinnedProjectID == store.selectedProjectID && pinned.contains { block in
+        let selectedInPins = store.selectedPinnedProjectID != nil
+            && store.selectedPinnedProjectID == store.selectedProjectID
+            && pinned.contains { block in
             block.project.id == store.selectedProjectID || block.worktrees.contains { $0.id == store.selectedProjectID }
         }
         if !pinned.isEmpty { entries.append(.pinnedDivider) }
