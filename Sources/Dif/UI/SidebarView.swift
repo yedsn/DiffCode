@@ -150,7 +150,9 @@ struct SidebarView: View {
         let parts = store.projectSections(store.projectLines)
         let pinned = store.projectSearchQuery.isEmpty ? store.pinnedProjects : []
         let rows = parts.kept.count + (store.setAsideFolded ? 0 : parts.aside.count)
-            + pinned.reduce(0) { $0 + 1 + $1.worktrees.count }
+            + pinned.reduce(0) { count, block in
+                count + 1 + (store.isProjectCollapsed(block.project.key) ? 0 : block.worktrees.count)
+            }
         let extra = (parts.aside.isEmpty ? 0 : Self.dividerHeight + Self.rowSpacing)
             + (pinned.isEmpty ? 0 : Self.pinnedDividerHeight + Self.rowSpacing)
         return (rows, extra)
@@ -188,8 +190,10 @@ struct SidebarView: View {
         let pinned = canPin && !searching ? store.pinnedProjects : []
         var entries: [ListEntry] = []
         for block in pinned {
-            entries.append(.pinned(block.project))
-            entries += block.worktrees.map { .pinned($0) }
+            entries.append(.pinned(block.project, depth: 0, hasChildren: !block.worktrees.isEmpty, parent: nil))
+            if !store.isProjectCollapsed(block.project.key) {
+                entries += block.worktrees.map { .pinned($0, depth: 1, hasChildren: false, parent: block.project) }
+            }
         }
         let selectedInPins = store.selectedPinnedProjectID != nil
             && store.selectedPinnedProjectID == store.selectedProjectID
@@ -210,9 +214,10 @@ struct SidebarView: View {
                 LazyVStack(spacing: Self.rowSpacing) {
                     ForEach(entries) { entry in
                         switch entry {
-                        case .pinned(let project):
+                        case .pinned(let project, let depth, let hasChildren, let parent):
                             ProjectRow(project: project, isSelected: selectedInPins && project.id == store.selectedProjectID && store.groupInView == nil,
-                                       depth: 0, nested: false, focusesList: true, allowsPinning: true, pinnedEntry: true,
+                                       depth: depth, hasChildren: hasChildren, nested: true, focusesList: true, allowsPinning: true, pinnedEntry: true,
+                                       parent: parent,
                                        canMoveUp: pinned.first?.project.id != project.id,
                                        canMoveDown: pinned.last?.project.id != project.id)
                                 .frame(height: Self.rowHeight)
@@ -321,8 +326,8 @@ struct SidebarView: View {
         var y: CGFloat = 0
         for entry in entries {
             switch entry {
-            case .pinned(let project):
-                if project.worktreeOf == nil { layout.pinnedSlots.append(.init(top: y, aside: false, root: project.id)) }
+            case .pinned(let project, let depth, _, _):
+                if depth == 0 { layout.pinnedSlots.append(.init(top: y, aside: false, root: project.id)) }
                 layout.pinnedEnd = y + entry.height + Self.rowSpacing
             case .pinnedDivider:
                 break
@@ -429,7 +434,7 @@ struct SidebarView: View {
                 let sourceGroup = canJoinGroup ? store.projectGroupIndex(for: key).map { store.projectGroups[$0] } : nil
                 drag = ListDrag(entryID: pressed.id, roots: store.blockRoots(item.line), key: key, pointer: value.location,
                                 canReorder: canReorder, canJoinGroup: canJoinGroup, sourceGroup: sourceGroup)
-            case .pinned(let project) where project.worktreeOf == nil:
+            case .pinned(let project, let depth, _, _) where depth == 0:
                 drag = ListDrag(entryID: pressed.id, roots: [], key: project.key, pointer: value.location, pinned: true)
             default:
                 ignoringDrag = true
@@ -657,14 +662,14 @@ private struct ProjectLineItem: Identifiable {
 
 /// An entry of the projects' list: a line (below the divider or not), or the divider (#64).
 private enum ListEntry: Identifiable {
-    case pinned(Project)
+    case pinned(Project, depth: Int, hasChildren: Bool, parent: Project?)
     case pinnedDivider
     case line(ProjectLineItem, aside: Bool)
     case divider
 
     var id: String {
         switch self {
-        case .pinned(let project): return "pinned:" + project.id.uuidString
+        case .pinned(let project, let depth, _, _): return "pinned:" + project.id.uuidString + ":\(depth)"
         case .pinnedDivider: return "pinned-divider"
         case .line(let item, _): return item.id
         case .divider: return "set-aside-divider"
@@ -1044,7 +1049,7 @@ private struct ProjectRow: View {
 
     var body: some View {
         let collapsed = store.isProjectCollapsed(project.key)
-        let changes = project.changedFiles.count + (pinnedEntry ? 0 : store.hiddenChanges(under: project))
+        let changes = project.changedFiles.count + store.hiddenChanges(under: project)
         let canPin = allowsPinning && store.canPinProject(project)
         let pinned = store.pinnedProjectKeys.contains(project.key)
         let pinTitle = pinned ? L("Unpin Project", "取消置顶") : L("Pin Project", "置顶项目")
