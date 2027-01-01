@@ -18,6 +18,7 @@ use crate::ui::{Align, Id, Response, Ui};
 use crate::widgets::{badge, button, button_width, icon_button, scroll_area, splitter_clicks, ButtonKind};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 const ROW_SPACING: f32 = 2.0;
 const BOTTOM_PADDING: f32 = 6.0;
@@ -228,6 +229,7 @@ fn projects_height(row: f32, count: usize, extra: f32, available: f32, chosen: O
 /// The divider between the projects in use and those set aside as less used (#64).
 const DIVIDER_HEIGHT: f32 = 26.0;
 const PINNED_DIVIDER_HEIGHT: f32 = 7.0;
+const PROJECT_DRAG_HOLD: Duration = Duration::from_millis(300);
 
 /// The rows the list shows when nothing is searched for, and the room the divider takes: what its height follows.
 fn list_size(app: &App, ui: &Ui) -> (usize, f32) {
@@ -283,6 +285,11 @@ pub(super) fn projects(app: &mut App, vs: &mut ViewState, ui: &mut Ui, rect: Rec
         app.project_drag = None;
     }
     let (kept, aside) = if tab.is_some() { (lines, Vec::new()) } else { app.project_sections(lines) };
+    let uses_hold = ui.st.double_click_interval.is_some();
+    let tracks_drag = uses_hold && tab.is_none() && !searching;
+    if tab.is_none() && (searching || !ui.st.buttons[0] || matches!(ui.event, Some(Event::MouseDown { button: MouseButton::Left, .. }))) {
+        vs.project_drag_press = None;
+    }
     let aside_count = aside.iter().filter(|l| project_tree::top_level(l)).count();
     // A drag belongs to the whole list, not to a tab's.
     let drag_here = tab.is_none() && app.project_drag.is_some();
@@ -340,6 +347,15 @@ pub(super) fn projects(app: &mut App, vs: &mut ViewState, ui: &mut Ui, rect: Rec
     let divider_top = items.iter().position(|s| matches!(s.kind, Item::Divider)).map(|i| tops[i]);
 
     let salt = if tab.is_some() { "tab" } else { "all" };
+    let mouse = ui.mouse();
+    let press = vs.project_drag_press;
+    let drag_row = press.filter(|(row, start, _)| {
+        tracks_drag && ui.st.is_active(*row) && (mouse.x - start.x).hypot(mouse.y - start.y) >= t.s(5.0)
+    }).and_then(|(row, _, began)| {
+        vs.project_drag_press = None;
+        (ui.now.saturating_duration_since(began) >= PROJECT_DRAG_HOLD).then_some(row)
+    });
+    let mut new_press = None;
     let scroll = vs.scroll(Id::new("projects").with(salt));
     if tab.is_none() && std::mem::take(&mut app.reveal_selected_project) {
         // The selected project in sight, as a search that ended leaves the whole list.
@@ -350,8 +366,7 @@ pub(super) fn projects(app: &mut App, vs: &mut ViewState, ui: &mut Ui, rect: Rec
             scroll.offset = scroll.offset.min(tops[i]).max(tops[i] + row_h + BOTTOM_PADDING - rect.h);
         }
     }
-    let mouse = ui.mouse();
-    if drag_here {
+    if drag_here && (!uses_hold || ui.st.buttons[0] && rect.contains(mouse)) {
         // Near an edge the list scrolls along.
         let edge = t.s(24.0);
         let most = (content - rect.h).max(0.0);
@@ -366,6 +381,7 @@ pub(super) fn projects(app: &mut App, vs: &mut ViewState, ui: &mut Ui, rect: Rec
     ui.block(Id::new("projects-back").with(salt), rect);
     scroll_area(ui, Id::new("projects-scroll").with(salt), rect, content, scroll);
     let offset = scroll.offset;
+    let group_clicks = &mut vs.project_group_clicks;
 
     // Where a drop would go: below the divider or above it, before the block whose middle is past the pointer.
     let mut drop_line: Option<f32> = None;
@@ -432,8 +448,11 @@ pub(super) fn projects(app: &mut App, vs: &mut ViewState, ui: &mut Ui, rect: Rec
             if row.bottom() < rect.y || row.y > rect.bottom() {
                 continue;
             }
-            let can_start_drag = dragged.is_none() && !searching && tab.is_none()
-                && ui.st.buttons[0] && (ui.mouse().y - ui.press_pos().y).abs() >= t.s(5.0);
+            let can_start_drag = dragged.is_none() && if uses_hold {
+                drag_row.is_some()
+            } else {
+                !searching && tab.is_none() && ui.st.buttons[0] && (mouse.y - ui.press_pos().y).abs() >= t.s(5.0)
+            };
             let source = can_start_drag.then(|| match &shown.kind {
                 Item::Project(id, tree, None, group) if !shown.pinned && app.is_main_window() && !app.projects[tree.index].is_derived => {
                     Some((vec![*id], app.projects[tree.index].url.clone(), true, group.clone()))
@@ -442,7 +461,11 @@ pub(super) fn projects(app: &mut App, vs: &mut ViewState, ui: &mut Ui, rect: Rec
             }).flatten();
             let r = match shown.kind {
                 // While searching it folds for the search only (#132); it is there for the projects found in it.
-                Item::Group(folder, members) => group_row(app, ui, &folder, &members, row, picks, drop_group.as_ref() == Some(&folder)),
+                Item::Group(folder, members) => {
+                    let r = group_row(app, ui, &folder, &members, row, picks, drop_group.as_ref() == Some(&folder));
+                    group_clicks.handle(app, ui, &folder, r, picks);
+                    r
+                }
                 Item::Project(id, tree, parent, group) => {
                     // While searching the arrows fold for the search only (#132); a project shown only because one
                     // found is inside it is dimmed, and what was found is marked in the names.
@@ -462,7 +485,10 @@ pub(super) fn projects(app: &mut App, vs: &mut ViewState, ui: &mut Ui, rect: Rec
             if dragged == Some(r.id) {
                 ui.round(row, t.s(8.0), t.sidebar.alpha(0.55));
             }
-            if let Some((roots, path, can_join_group, source_group)) = source.filter(|_| r.dragging) {
+            if tracks_drag && r.pressed {
+                new_press = Some((r.id, mouse, ui.now));
+            }
+            if let Some((roots, path, can_join_group, source_group)) = source.filter(|_| r.dragging && (!uses_hold || drag_row == Some(r.id))) {
                 app.project_drag = Some(app::ProjectDrag { row: r.id, roots, path, before: None, aside: shown.aside,
                     pinned: shown.pinned, can_join_group, source_group });
                 ui.request_repaint();
@@ -473,10 +499,15 @@ pub(super) fn projects(app: &mut App, vs: &mut ViewState, ui: &mut Ui, rect: Rec
             ui.round(Rect::new(rect.x + left, line_y - 1.0, rect.w - left - t.s(10.0), 2.0), 1.0, t.accent);
         }
     });
+    if let Some(press) = new_press {
+        vs.project_drag_press = Some(press);
+    }
+    group_clicks.finish(app, ui, picks);
     if drag_here {
         let released = matches!(ui.event, Some(Event::MouseUp { button: MouseButton::Left, .. })) || !ui.st.buttons[0];
         if released {
-            if let Some(drag) = app.project_drag.take().filter(|_| valid_drop) {
+            if uses_hold { ui.request_repaint(); }
+            if let Some(drag) = app.project_drag.take().filter(|_| valid_drop && (!uses_hold || matches!(ui.event, Some(Event::MouseUp { button: MouseButton::Left, .. })))) {
                 if let Some(folder) = drop_group {
                     app.move_projects_to_group(&drag.roots, folder);
                 } else if drag.pinned {
@@ -503,6 +534,69 @@ pub(super) fn projects(app: &mut App, vs: &mut ViewState, ui: &mut Ui, rect: Rec
     if !query.is_empty() && kept.is_empty() && aside.is_empty() {
         let text = l("No projects match", "没有匹配的项目");
         ui.label_with(Rect::new(rect.x, rect.y + t.s(12.0), rect.w, t.s(18.0)), &text, t.font(12.0), t.text3, Align::Center, Overflow::Ellipsis);
+    }
+}
+
+#[derive(Default)]
+pub(super) struct GroupClicks {
+    press: Option<(Id, Instant, bool)>,
+    pending: Option<(Id, PathBuf, Instant)>,
+}
+
+impl GroupClicks {
+    fn handle(&mut self, app: &mut App, ui: &mut Ui, folder: &Path, row: Response, picks: Picks) {
+        let Some(interval) = ui.st.double_click_interval else {
+            if row.double_clicked {
+                app.toggle_group_collapsed(folder.to_path_buf());
+            } else if row.clicked {
+                Self::select(app, folder, picks, ui.mods());
+            }
+            return;
+        };
+
+        if row.pressed {
+            let double = ui.mods().none() && row.double_clicked
+                && self.pending.as_ref().is_some_and(|(id, _, _)| *id == row.id);
+            self.pending = None;
+            if row.triple_clicked && ui.mods().none() { return; }
+            self.press = Some((row.id, ui.now + interval + Duration::from_millis(1), double));
+        }
+        if row.clicked {
+            let Some((id, deadline, double)) = self.press.take().filter(|(id, _, _)| *id == row.id) else { return };
+            if double {
+                app.toggle_group_collapsed(folder.to_path_buf());
+                ui.request_repaint();
+            } else if !ui.mods().none() || ui.now >= deadline {
+                Self::select(app, folder, picks, ui.mods());
+                ui.request_repaint();
+            } else {
+                self.pending = Some((id, folder.to_path_buf(), deadline));
+            }
+        }
+    }
+
+    fn finish(&mut self, app: &mut App, ui: &mut Ui, picks: Picks) {
+        if !ui.st.buttons[0] { self.press = None; }
+        let Some((_, folder, deadline)) = &self.pending else { return };
+        if matches!(ui.event, Some(Event::MouseDown { .. } | Event::Key { .. } | Event::FocusChanged(false)))
+            || !picks.shown.contains(&project_tree::key(folder))
+        {
+            self.pending = None;
+        } else if ui.now >= *deadline {
+            if let Some((_, folder, _)) = self.pending.take() {
+                Self::select(app, &folder, picks, crate::input::Modifiers::NONE);
+                ui.request_repaint();
+            }
+        } else {
+            ui.repaint_after(*deadline - ui.now);
+        }
+    }
+
+    fn select(app: &mut App, folder: &Path, picks: Picks, mods: crate::input::Modifiers) {
+        app.click_project_row(&project_tree::key(folder), picks.shown, mods);
+        if picks.focus {
+            app.focus_request = Some(ids::projects());
+        }
     }
 }
 
@@ -671,7 +765,7 @@ fn group_row(app: &mut App, ui: &mut Ui, folder: &Path, members: &[usize], row: 
     let repositories = inside.iter().filter_map(|id| app.project(*id)).filter(|p| p.worktree_of.is_none()).count();
     let key = project_tree::key(folder);
     let selected = app.group_in_view().is_some_and(|g| project_tree::key(&g) == key);
-    let r = ui.interact(Id::new("group-row").with(&key), row);
+    let mut r = ui.interact(Id::new("group-row").with(&key), row);
     if drop_here {
         ui.round(row, t.s(8.0), t.accent.alpha(0.18));
     } else if picks.lit(&key, selected) {
@@ -725,13 +819,9 @@ fn group_row(app: &mut App, ui: &mut Ui, folder: &Path, members: &[usize], row: 
     }
     // The release that ends a drag of it is not a click.
     let dragged = app.project_drag.as_ref().is_some_and(|d| d.row == r.id);
-    if r.double_clicked && !arrow_hit && !dragged {
-        app.toggle_group_collapsed(folder.to_path_buf());
-    } else if r.clicked && !arrow_hit && !dragged {
-        app.click_project_row(&key, picks.shown, ui.mods());
-        if picks.focus {
-            app.focus_request = Some(ids::projects());
-        }
+    if arrow_hit || dragged {
+        r.clicked = false;
+        r.double_clicked = false;
     }
     if r.secondary && !picked_menu(app, &key, picks, ui.mouse()) {
         group_menu(app, folder.to_path_buf(), ui.mouse());
@@ -1312,6 +1402,125 @@ pub fn git_missing(app: &mut App, ui: &mut Ui, platform: &mut dyn Platform, area
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_project_drag_requires_a_hold_before_moving() {
+        use crate::app::{project::Project, settings::Settings};
+        use crate::input::Modifiers;
+        use crate::markdown::{export::NoPainter, layout::tests::FakeBackend};
+        use crate::theme::Theme;
+        use crate::ui::UiState;
+        use std::time::Instant;
+
+        let mut app = App::new(Settings::default());
+        for (id, name) in [(1, "first"), (2, "second")] {
+            let mut project = Project::new(id, PathBuf::from(name));
+            project.icon_looked = true;
+            app.projects.push(project);
+        }
+        let theme = Theme::new(crate::theme_file::builtin("default").unwrap(), false, 13.0, 13.0);
+        let mut state = UiState::default();
+        state.double_click_interval = Some(Duration::from_millis(500));
+        let mut vs = ViewState::default();
+        let rect = Rect::new(0.0, 0.0, 250.0, 200.0);
+        let start = Instant::now();
+        let mut frame = |app: &mut App, millis, event: Option<Event>| {
+            if let Some(event) = &event { state.observe(event); }
+            let mut painter = NoPainter;
+            let mut ui = Ui::begin(&mut state, &mut painter, &FakeBackend, &theme, event, rect.size());
+            ui.now = start + Duration::from_millis(millis);
+            projects(app, &mut vs, &mut ui, rect, None);
+            ui.finish();
+        };
+        let source = Point::new(95.0, 20.0);
+        let drift = Point::new(103.0, 20.0);
+        let target = Point::new(103.0, 73.0);
+        let press = || Event::MouseDown { pos: source, button: MouseButton::Left, clicks: 1, mods: Modifiers::NONE };
+        let release = |pos| Event::MouseUp { pos, button: MouseButton::Left, mods: Modifiers::NONE };
+
+        frame(&mut app, 0, Some(Event::MouseMove(source)));
+        frame(&mut app, 10, Some(press()));
+        assert!(app.project_drag.is_none());
+        frame(&mut app, 20, Some(Event::MouseMove(drift)));
+        assert!(app.project_drag.is_none());
+        frame(&mut app, 320, None);
+        assert!(app.project_drag.is_none(), "an early move cancels the hold");
+        frame(&mut app, 330, Some(release(drift)));
+        assert_eq!(app.selected, Some(1), "a quick move within the row still allows a click");
+
+        frame(&mut app, 400, Some(press()));
+        frame(&mut app, 700, None);
+        assert!(app.project_drag.is_none(), "holding alone has no drag feedback");
+        frame(&mut app, 701, Some(Event::MouseMove(drift)));
+        assert!(app.project_drag.is_some());
+        frame(&mut app, 720, Some(release(target)));
+        assert!(app.project_drag.is_none());
+        assert_eq!(app.projects.iter().map(|p| p.id).collect::<Vec<_>>(), [2, 1]);
+    }
+
+    #[test]
+    fn a_windows_group_double_click_only_changes_folding() {
+        use crate::app::{project::Project, settings::Settings};
+        use crate::input::Modifiers;
+        use crate::markdown::{export::NoPainter, layout::tests::FakeBackend};
+        use crate::theme::Theme;
+        use crate::ui::UiState;
+
+        let mut app = App::new(Settings::default());
+        let old = PathBuf::from("diffcode-group:old");
+        let group = PathBuf::from("diffcode-group:team");
+        app.settings.groups = vec![old.clone(), group.clone()];
+        for (id, name, owner) in [(1, "first", &old), (2, "second", &group)] {
+            let mut project = Project::new(id, PathBuf::from(name));
+            project.icon_looked = true;
+            app.settings.manual_group_members.insert(project_tree::key(&project.url), project_tree::key(owner));
+            app.projects.push(project);
+        }
+        app.selected = Some(1);
+        app.selected_group = Some(old.clone());
+        app.list_visible = false;
+        let theme = Theme::new(crate::theme_file::builtin("default").unwrap(), false, 13.0, 13.0);
+        let mut state = UiState::default();
+        state.double_click_interval = Some(Duration::from_millis(500));
+        state.focus = Some(ids::canvas());
+        let mut vs = ViewState::default();
+        let rect = Rect::new(0.0, 0.0, 250.0, 200.0);
+        let start = Instant::now();
+        let mut frame = |app: &mut App, millis, event: Option<Event>| {
+            if let Some(event) = &event { state.observe(event); }
+            let mut painter = NoPainter;
+            let mut ui = Ui::begin(&mut state, &mut painter, &FakeBackend, &theme, event, rect.size());
+            ui.now = start + Duration::from_millis(millis);
+            projects(app, &mut vs, &mut ui, rect, None);
+            ui.finish();
+            assert_eq!(state.focus, Some(ids::canvas()));
+        };
+        let pos = Point::new(95.0, 104.0);
+        let down = |clicks| Event::MouseDown { pos, button: MouseButton::Left, clicks, mods: Modifiers::NONE };
+        let up = || Event::MouseUp { pos, button: MouseButton::Left, mods: Modifiers::NONE };
+        frame(&mut app, 0, Some(Event::MouseMove(pos)));
+        frame(&mut app, 10, Some(down(1)));
+        frame(&mut app, 30, Some(up()));
+        assert_eq!(app.selected_group.as_ref(), Some(&old));
+        assert_eq!(app.focus_request, None);
+        frame(&mut app, 150, Some(down(2)));
+        frame(&mut app, 170, Some(up()));
+        frame(&mut app, 700, None);
+        assert!(app.is_group_collapsed(&group));
+        assert_eq!(app.selected_group.as_ref(), Some(&old));
+        assert_eq!(app.selected, Some(1));
+        assert_eq!(app.focus_request, None);
+        assert!(!app.list_visible);
+
+        frame(&mut app, 800, Some(down(1)));
+        frame(&mut app, 820, Some(up()));
+        assert_eq!(app.selected, Some(1));
+        frame(&mut app, 1302, None);
+        assert_eq!(app.selected_group, Some(group));
+        assert_eq!(app.selected, Some(2));
+        assert_eq!(app.focus_request, Some(ids::projects()));
+        assert!(app.list_visible);
+    }
 
     #[test]
     fn group_sort_uses_member_boundaries_and_stops_at_the_next_block() {

@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use diffcode_ui::geom::{Point, Rect, Size};
 use diffcode_ui::input::{Event, Key, Modifiers, MouseButton};
@@ -658,6 +658,7 @@ impl Window {
         let p = POINT { x: (lparam.0 & 0xFFFF) as i16 as i32, y: ((lparam.0 >> 16) & 0xFFFF) as i16 as i32 };
         let now = Instant::now();
         let (limit, slop) = unsafe { (GetDoubleClickTime(), GetSystemMetrics(SM_CXDOUBLECLK).max(4) / 2) };
+        self.st.double_click_interval = Some(Duration::from_millis(u64::from(limit)));
         let clicks = match self.last_click {
             Some((t, q, b, n))
                 if b == button

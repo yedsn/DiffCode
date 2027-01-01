@@ -30,6 +30,8 @@ pub struct TreeRows {
 pub struct ViewState {
     lists: HashMap<Id, ListMemory>,
     scrolls: HashMap<Id, Scroll>,
+    pub(super) project_drag_press: Option<(Id, crate::geom::Point, std::time::Instant)>,
+    pub(super) project_group_clicks: super::sidebar::GroupClicks,
     seen: HashSet<Id>,
     seen_prev: HashSet<Id>,
     /// The image on screen, decoded.

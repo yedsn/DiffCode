@@ -101,6 +101,8 @@ pub struct UiState {
     hovered: Option<Id>,
     active: Option<Id>,
     pub focus: Option<Id>,
+    /// The native double-click interval, when the shell supplies one.
+    pub double_click_interval: Option<Duration>,
     press_pos: Point,
     hover_start: (Option<Id>, Instant),
     cache: HashMap<u64, CachedLayout>,
@@ -145,6 +147,7 @@ impl Default for UiState {
             hovered: None,
             active: None,
             focus: None,
+            double_click_interval: None,
             press_pos: Point::default(),
             hover_start: (None, Instant::now()),
             cache: HashMap::new(),
