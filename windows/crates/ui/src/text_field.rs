@@ -15,6 +15,9 @@ use crate::ui::{Id, Response, Ui};
 pub trait Clipboard {
     fn get(&mut self) -> Option<String>;
     fn set(&mut self, text: &str);
+    fn set_files(&mut self, _paths: &[std::path::PathBuf]) -> bool {
+        false
+    }
     /// A picture on the clipboard (a screenshot), as PNG.
     fn image(&mut self) -> Option<Vec<u8>> {
         None

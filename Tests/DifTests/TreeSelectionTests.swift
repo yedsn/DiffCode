@@ -114,6 +114,42 @@ final class TreeSelectionTests: XCTestCase {
         XCTAssertEqual(try git(["status", "--porcelain"]), "?? new.txt\n")
     }
 
+    @MainActor func testCopyAndPasteUseFileURLsAndUndoKeepsEditedCopies() async throws {
+        let (store, project) = try await open()
+        let board = NSPasteboard(name: .init("dif-tests-\(UUID())"))
+        defer { board.releaseGlobally() }
+        try write("a copy.txt")
+        try fm.createDirectory(at: root.appendingPathComponent("cart/empty"), withIntermediateDirectories: false)
+        store.copyTreeItems([row("a.txt"), row("cart", folder: true), row("cart/Cart.kt"), row("gone.txt", .deleted)], in: project, to: board)
+        let urls = try XCTUnwrap(board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL])
+        XCTAssertEqual(urls.map(\.lastPathComponent), ["a.txt", "cart"])
+
+        store.pasteTreeItems(into: "", in: project, from: board)
+        try await waitUntil { !store.isApplyingEdit && store.canUndoEdit && !project.isRefreshing }
+        XCTAssertTrue(has("a copy 2.txt"))
+        XCTAssertTrue(has("cart copy/empty"))
+        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("cart copy/Cart.kt"), encoding: .utf8), "cart/Cart.kt\n")
+        XCTAssertEqual(try git(["diff", "--cached", "--name-only"]), "")
+        try write("cart copy/Cart.kt")
+        store.undoEdit()
+        try await waitUntil { !store.isApplyingEdit }
+        XCTAssertFalse(has("a copy 2.txt"))
+        XCTAssertFalse(has("cart copy/empty"))
+        XCTAssertTrue(has("cart copy/Cart.kt"))
+        XCTAssertTrue(has("a copy.txt"))
+        XCTAssertTrue(has("cart/Cart.kt"))
+    }
+
+    func testPastingAFolderIntoAnAliasOfItsChildFails() async throws {
+        try fm.createSymbolicLink(at: root.appendingPathComponent("alias"), withDestinationURL: root.appendingPathComponent("order/old"))
+        do {
+            _ = try await WorkingTree.copyItem(root.appendingPathComponent("order"), into: "alias", in: root)
+            XCTFail("expected to reject copying a folder into itself")
+        } catch is WorkingTree.Failure {
+            XCTAssertFalse(has("order/old/order"))
+        }
+    }
+
     @MainActor func testSeveralAreMovedTogetherAndOneUndoPutsThemBack() async throws {
         let (store, project) = try await open()
         func into(_ folder: String, _ paths: [String]) -> [TreeMove] {

@@ -867,6 +867,27 @@ impl Clipboard for LinuxClipboard {
         board.store();
     }
 
+    fn set_files(&mut self, paths: &[PathBuf]) -> bool {
+        let Some(board) = gdk::Display::default().and_then(|display| gtk::Clipboard::default(&display)) else { return false };
+        if paths.is_empty() {
+            return false;
+        }
+        let uris: Vec<_> = paths.iter().map(|path| gtk::gio::File::for_path(path).uri()).collect();
+        let file_manager_data = format!("copy\n{}", uris.join("\n"));
+        let targets = [
+            gtk::TargetEntry::new("text/uri-list", gtk::TargetFlags::empty(), 0),
+            gtk::TargetEntry::new("x-special/gnome-copied-files", gtk::TargetFlags::empty(), 1),
+        ];
+        board.set_with_data(&targets, move |_, selection, info| {
+            if info == 0 {
+                let uris: Vec<_> = uris.iter().map(|uri| uri.as_str()).collect();
+                selection.set_uris(&uris);
+            } else {
+                selection.set(&gdk::Atom::intern("x-special/gnome-copied-files"), 8, file_manager_data.as_bytes());
+            }
+        })
+    }
+
     fn image(&mut self) -> Option<Vec<u8>> {
         let display = gdk::Display::default()?;
         let board = gtk::Clipboard::default(&display)?;
@@ -880,10 +901,12 @@ impl Clipboard for LinuxClipboard {
         let Some(board) = gdk::Display::default().and_then(|display| gtk::Clipboard::default(&display)) else {
             return Vec::new();
         };
-        if !board.wait_is_uris_available() {
-            return Vec::new();
+        if board.wait_is_uris_available() {
+            return board.wait_for_uris().iter().filter_map(|uri| gtk::gio::File::for_uri(uri).path()).collect();
         }
-        board.wait_for_uris().iter().filter_map(|uri| gtk::gio::File::for_uri(uri).path()).collect()
+        let Some(data) = board.wait_for_contents(&gdk::Atom::intern("x-special/gnome-copied-files")) else { return Vec::new() };
+        let data = data.data();
+        String::from_utf8_lossy(&data).lines().skip(1).filter_map(|uri| gtk::gio::File::for_uri(uri.trim_end_matches('\0')).path()).collect()
     }
 }
 

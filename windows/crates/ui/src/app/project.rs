@@ -553,7 +553,7 @@ impl Project {
             tree_reload_queued: false,
             tree_stamp: None,
             tree_force_reload: false,
-            shows_ignored: false,
+            shows_ignored: true,
             tree_filter_generation: 0,
             needs_refresh_when_visible: false,
         }

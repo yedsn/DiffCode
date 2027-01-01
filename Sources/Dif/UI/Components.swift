@@ -200,6 +200,8 @@ struct KeyCatcher: NSViewRepresentable {
     var onFocusChange: (Bool) -> Void
     /// ⌘A, for lists that can select several rows. Nil leaves Select All disabled.
     var onSelectAll: (() -> Void)?
+    var onCopy: (() -> Void)?
+    var onPaste: (() -> Void)?
 
     /// The newest focus request. A list that is only now being created (its tab was just shown)
     /// has no earlier token to compare with, so it checks here whether the request was meant for it.
@@ -209,14 +211,22 @@ struct KeyCatcher: NSViewRepresentable {
         var onKey: ((NSEvent) -> Bool)?
         var onFocusChange: ((Bool) -> Void)?
         var onSelectAll: (() -> Void)? { didSet { handlesSelectAll = onSelectAll != nil } }
+        var onCopy: (() -> Void)? { didSet { handlesCopy = onCopy != nil } }
+        var onPaste: (() -> Void)? { didSet { handlesPaste = onPaste != nil } }
         /// For `responds(to:)`, which is not tied to the main thread.
         nonisolated(unsafe) private var handlesSelectAll = false
+        nonisolated(unsafe) private var handlesCopy = false
+        nonisolated(unsafe) private var handlesPaste = false
         var lastToken = Int.min
 
         override var acceptsFirstResponder: Bool { true }
         override func selectAll(_ sender: Any?) { onSelectAll?() }
+        @objc func copy(_ sender: Any?) { onCopy?() }
+        @objc func paste(_ sender: Any?) { onPaste?() }
         override func responds(to selector: Selector!) -> Bool {
             if selector == #selector(selectAll(_:)) { return handlesSelectAll }
+            if selector == #selector(copy(_:)) { return handlesCopy }
+            if selector == #selector(paste(_:)) { return handlesPaste }
             return super.responds(to: selector)
         }
         override func keyDown(with event: NSEvent) {
@@ -238,6 +248,8 @@ struct KeyCatcher: NSViewRepresentable {
         view.onKey = onKey
         view.onFocusChange = onFocusChange
         view.onSelectAll = onSelectAll
+        view.onCopy = onCopy
+        view.onPaste = onPaste
         if view.lastToken != focusToken {
             let first = view.lastToken == Int.min
             view.lastToken = focusToken
@@ -425,6 +437,8 @@ struct KeyboardList<Row: Identifiable, Content: View>: View where Row.ID == Stri
     var holdsPlace: AnyHashable?
     /// Extra keys (←/→/↩/Esc …). Return true when handled.
     var onKey: (NSEvent, Row?) -> Bool = { _, _ in false }
+    var onCopy: ((Row?) -> Void)?
+    var onPaste: ((Row?) -> Void)?
     /// A single click, after the row has been selected.
     var onClick: (Row) -> Void = { _ in }
     var onDoubleClick: (Row) -> Void = { _ in }
@@ -546,7 +560,9 @@ struct KeyboardList<Row: Identifiable, Content: View>: View where Row.ID == Stri
             }
             .background(KeyCatcher(focus: focus, focusToken: focusToken, name: name, onKey: { handle($0, proxy) },
                                    onFocusChange: { isFocused = $0 },
-                                   onSelectAll: multiSelection.map { multi in { multi.wrappedValue = Set(rows.map(\.id)) } }))
+                                   onSelectAll: multiSelection.map { multi in { multi.wrappedValue = Set(rows.map(\.id)) } },
+                                   onCopy: onCopy.map { copy in { copy(rows.first { $0.id == selection }) } },
+                                   onPaste: onPaste.map { paste in { paste(rows.first { $0.id == selection }) } }))
             .onChange(of: selection) { _, id in
                 if let id { reveal(id, proxy) }
                 // The main row was moved from outside (another file opened, a refresh): the rest of the selection goes.

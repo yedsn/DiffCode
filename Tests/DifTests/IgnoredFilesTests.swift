@@ -97,4 +97,16 @@ final class IgnoredFilesTests: XCTestCase {
         let index = FileTreeIndex(paths: listed)
         XCTAssertEqual(names(FileTree.rows(index: index, expanded: [], changes: [])), ["mixed", "src", ".gitignore", "a.txt", "new.txt"])
     }
+
+    @MainActor func testIgnoredFilesAreShownByDefaultAndCanStillBeHidden() {
+        let name = "dif-tests-\(UUID())"
+        let defaults = UserDefaults(suiteName: name)!
+        defer { defaults.removePersistentDomain(forName: name) }
+        defaults.set(false, forKey: "showIgnoredFiles")
+        let settings = Settings(defaults: defaults)
+        XCTAssertTrue(settings.showIgnoredFiles)
+        settings.showIgnoredFiles = false
+        settings.save()
+        XCTAssertFalse(Settings(defaults: defaults).showIgnoredFiles)
+    }
 }

@@ -1,7 +1,79 @@
+import Darwin
 import Foundation
 
 /// Renaming and moving what the file tree shows (#81), here or on another computer.
 extension WorkingTree {
+    static func copyItem(_ source: URL, into folder: String, in root: URL) async throws -> (Record, String) {
+        guard source.isFileURL, root.isFileURL else { throw Failure(message: L("Use local files.", "请选择本地文件。")) }
+        let fm = FileManager.default
+        let rootPath = root.resolvingSymlinksInPath().path
+        let target = root.appendingPathComponent(folder, isDirectory: true).resolvingSymlinksInPath()
+        let prefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
+        let relative = target.path == rootPath ? "" : String(target.path.dropFirst(prefix.count))
+        guard target.path == rootPath || target.path.hasPrefix(prefix),
+              !relative.split(separator: "/").contains(where: { $0.lowercased() == ".git" }) else {
+            throw Failure(message: L("Choose a folder inside the project.", "请选择项目内的文件夹。"))
+        }
+        let name = source.lastPathComponent
+        let sourceType = try fm.attributesOfItem(atPath: source.path)[.type] as? FileAttributeType
+        guard !name.isEmpty, name != "/", name.lowercased() != ".git",
+              [.typeRegular, .typeDirectory, .typeSymbolicLink].contains(sourceType) else {
+            throw Failure(message: L("Choose a file or folder to copy.", "请选择要复制的文件或文件夹。"))
+        }
+        let isDirectory = sourceType == .typeDirectory
+        if isDirectory {
+            let sourcePath = source.resolvingSymlinksInPath().path
+            guard target.path != sourcePath, !target.path.hasPrefix(sourcePath + "/") else {
+                throw Failure(message: L("A folder cannot be copied inside itself.", "不能把文件夹复制到它自己里面。"))
+            }
+        }
+
+        let ext = isDirectory ? "" : (name as NSString).pathExtension
+        let stem = ext.isEmpty ? name : (name as NSString).deletingPathExtension
+        let suffix = ext.isEmpty ? "" : "." + ext
+        let temporary = target.appendingPathComponent(".diffcode-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: temporary, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: temporary) }
+        let staged = temporary.appendingPathComponent(name)
+        try fm.copyItem(at: source, to: staged)
+
+        // Record files individually so undo preserves later changes anywhere in a copied folder.
+        var files: [(String, Stamp)] = []
+        var folders: [String] = []
+        func recordItem(_ url: URL, at path: String) throws {
+            let type = try fm.attributesOfItem(atPath: url.path)[.type] as? FileAttributeType
+            if type == .typeDirectory {
+                folders.append(path)
+                for name in try fm.contentsOfDirectory(atPath: url.path) {
+                    try recordItem(url.appendingPathComponent(name), at: path + "/" + name)
+                }
+            } else if let stamp = stamp(url) {
+                files.append((path, stamp))
+            }
+        }
+        try recordItem(staged, at: "")
+
+        var attempt = 0
+        while true {
+            let candidate = switch attempt {
+            case 0: name
+            case 1: stem + " copy" + suffix
+            default: stem + " copy \(attempt)" + suffix
+            }
+            let destination = target.appendingPathComponent(candidate)
+            if renamex_np(staged.path, destination.path, UInt32(RENAME_EXCL)) == 0 {
+                let path = relative.isEmpty ? candidate : relative + "/" + candidate
+                var record = Record(root: root)
+                record.entries = files.map { Entry(path: path + $0.0, backup: nil, after: $0.1) }
+                record.createdFolders = folders.reversed().map { path + $0 }
+                return (record, candidate)
+            }
+            let error = POSIXErrorCode(rawValue: errno) ?? .EIO
+            guard error == .EEXIST else { throw POSIXError(error) }
+            attempt += 1
+        }
+    }
+
     /// Renames or moves the file or folder at `path` to `destination` (both relative to `root`), making the folders
     /// above it as needed. What git tracks goes through `git mv`, so that the change lists as a rename; anything
     /// else is moved as it is. Undoing moves it back and gives the index back what it had.

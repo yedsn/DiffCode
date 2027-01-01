@@ -349,14 +349,98 @@ fn paths_in_head(paths: &[String], root: &Path) -> HashSet<String> {
 pub(crate) fn copy_file(source: &Path, target: &Path) -> std::io::Result<()> {
     let meta = std::fs::symlink_metadata(source)?;
     if meta.file_type().is_symlink() {
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(std::fs::read_link(source)?, target)?;
-        #[cfg(windows)]
-        std::os::windows::fs::symlink_file(std::fs::read_link(source)?, target)?;
+        copy_link(source, target, meta.file_type())?;
     } else {
         std::fs::copy(source, target)?;
     }
     Ok(())
+}
+
+fn copy_link(source: &Path, target: &Path, _kind: std::fs::FileType) -> std::io::Result<()> {
+    let link = std::fs::read_link(source)?;
+    #[cfg(unix)]
+    return std::os::unix::fs::symlink(link, target);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::{symlink_dir, symlink_file, FileTypeExt};
+        if _kind.is_symlink_dir() { symlink_dir(link, target) } else { symlink_file(link, target) }
+    }
+}
+
+/// Copies into an existing project folder and keeps a record of everything the paste created.
+pub fn copy_into_tree(source: &Path, folder: &str, root: &Path) -> Result<(Record, String, Option<Failure>)> {
+    use std::io::ErrorKind::AlreadyExists;
+
+    let resolved_root = root.canonicalize()?;
+    let target = join_repo_path(root, folder).canonicalize()?;
+    let relative = target.strip_prefix(&resolved_root).ok().filter(|path| {
+        path.iter().all(|part| !part.to_string_lossy().eq_ignore_ascii_case(".git"))
+    });
+    let Some(relative) = relative.filter(|_| target.is_dir()) else {
+        return Err(Failure::new(l("Choose a folder inside the project.", "请选择项目内的文件夹。")));
+    };
+    let relative = relative.iter().map(|part| part.to_string_lossy()).collect::<Vec<_>>().join("/");
+    let Some(name) = source.file_name().and_then(|name| name.to_str()).filter(|name| !name.eq_ignore_ascii_case(".git")) else {
+        return Err(Failure::new(l("Choose a file or folder to copy.", "请选择要复制的文件或文件夹。")));
+    };
+    let kind = std::fs::symlink_metadata(source)?.file_type();
+    if kind.is_dir() && target.starts_with(source.canonicalize()?) {
+        return Err(Failure::new(l("A folder cannot be copied inside itself.", "不能把文件夹复制到它自己里面。")));
+    }
+    let (stem, suffix) = if kind.is_dir() {
+        (name, "")
+    } else {
+        name.rfind('.').filter(|i| *i > 0 && *i + 1 < name.len()).map_or((name, ""), |i| name.split_at(i))
+    };
+    let mut attempt = 0;
+    loop {
+        let candidate = match attempt {
+            0 => name.to_string(),
+            1 => format!("{stem} copy{suffix}"),
+            _ => format!("{stem} copy {attempt}{suffix}"),
+        };
+        let path = if relative.is_empty() { candidate.clone() } else { format!("{relative}/{candidate}") };
+        let mut record = Record::new(root);
+        match copy_new_item(source, kind, &path, &mut record) {
+            Ok(()) => {
+                record.created_folders.reverse();
+                return Ok((record, candidate, None));
+            }
+            Err(error) if !record.entries.is_empty() || !record.created_folders.is_empty() => {
+                record.created_folders.reverse();
+                return Ok((record, candidate, Some(error.into())));
+            }
+            Err(error) if error.kind() == AlreadyExists => attempt += 1,
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
+fn copy_new_item(source: &Path, kind: std::fs::FileType, path: &str, record: &mut Record) -> std::io::Result<()> {
+    let target = join_repo_path(&record.root, path);
+    if kind.is_dir() {
+        std::fs::create_dir(&target)?;
+        record.created_folders.push(path.to_string());
+        for entry in std::fs::read_dir(source)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { return Err(std::io::ErrorKind::InvalidData.into()) };
+            copy_new_item(&entry.path(), entry.file_type()?, &format!("{path}/{name}"), record)?;
+        }
+        return Ok(());
+    }
+    let result = if kind.is_symlink() {
+        copy_link(source, &target, kind)?;
+        Ok(())
+    } else if kind.is_file() {
+        let mut input = std::fs::File::open(source)?;
+        let mut output = std::fs::File::create_new(&target)?;
+        std::io::copy(&mut input, &mut output).and_then(|_| output.set_permissions(input.metadata()?.permissions()))
+    } else {
+        return Err(std::io::ErrorKind::Unsupported.into());
+    };
+    record.entries.push(Entry { path: path.to_string(), backup: None, after: stamp(&target) });
+    result
 }
 
 // MARK: - Rollback
@@ -987,6 +1071,45 @@ pub(crate) mod tests {
 
     pub fn sh(root: &Path, args: &[&str]) -> String {
         git::cmd(root, args.iter().copied()).run_string().unwrap()
+    }
+
+    #[test]
+    fn pasting_file_conflicts_creates_a_copy_without_overwriting_or_staging() {
+        if !git::is_available() {
+            return;
+        }
+        let dir = repo();
+        let root = dir.path();
+        std::fs::write(root.join("source.txt"), "source").unwrap();
+        std::fs::write(root.join("source copy.txt"), "keep").unwrap();
+        sh(root, &["add", "source.txt"]);
+        let (record, name, failure) = copy_into_tree(&root.join("source.txt"), "", root).unwrap();
+        assert!(failure.is_none());
+        assert_eq!(name, "source copy 2.txt");
+        assert_eq!(std::fs::read_to_string(root.join(&name)).unwrap(), "source");
+        assert_eq!(std::fs::read_to_string(root.join("source copy.txt")).unwrap(), "keep");
+        assert_eq!(sh(root, &["diff", "--cached", "--name-only"]), "source.txt\n");
+        assert_eq!(undo(&record), (vec![(name.clone(), None)], 0));
+        assert!(!root.join(name).exists());
+    }
+
+    #[test]
+    fn pasted_folders_keep_empty_directories_and_undo_keeps_later_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("source/empty")).unwrap();
+        std::fs::write(root.join("source/edit"), "first").unwrap();
+        std::fs::write(root.join("source/keep"), "second").unwrap();
+        assert!(copy_into_tree(&root.join("source"), "source/empty", root).is_err());
+        let (record, name, failure) = copy_into_tree(&root.join("source"), "", root).unwrap();
+        assert!(failure.is_none());
+        assert_eq!(name, "source copy");
+        assert!(root.join("source copy/empty").is_dir());
+        std::fs::write(root.join("source copy/edit"), "changed later").unwrap();
+        assert_eq!(undo(&record).1, 1);
+        assert_eq!(std::fs::read_to_string(root.join("source copy/edit")).unwrap(), "changed later");
+        assert!(!root.join("source copy/keep").exists());
+        assert!(!root.join("source copy/empty").exists());
     }
 
     #[test]

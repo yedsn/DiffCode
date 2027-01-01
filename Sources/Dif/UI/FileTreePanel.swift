@@ -54,11 +54,8 @@ struct FileTreePanel: View {
                 Spacer()
                 if project.isLoadingTree { ProgressView().controlSize(.small) }
                 Spacer()
-            } else if rows.isEmpty {
-                EmptyListState(symbol: filtering ? "line.3.horizontal.decrease.circle" : "folder",
-                               title: filtering ? L("No files match", "没有匹配的文件") : L("No files", "没有文件"), detail: "")
             } else {
-                if !filtering {
+                if !filtering, !rows.isEmpty {
                     TreePathBar(rows: rows, scroll: scroll, rootName: project.name) { row in
                         project.treeSelectedID = row.id
                         project.treeRevealToken += 1
@@ -75,6 +72,14 @@ struct FileTreePanel: View {
                              focusToken: store.treeFocusToken, name: KeyboardListName.tree,
                              rowHeight: Self.rowHeight,
                              onKey: { event, row in handleKey(event, row, rows) },
+                             onCopy: project.isRemote ? nil : { row in
+                                 let targets = row.map { FileTree.targets($0, picked: project.treeSelectedIDs, in: rows) }
+                                     ?? rows.filter { project.treeSelectedIDs.contains($0.id) }
+                                 store.copyTreeItems(targets, in: project)
+                             },
+                             onPaste: project.isRemote ? nil : { row in
+                                 store.pasteTreeItems(into: row.map(dropFolder) ?? "", in: project)
+                             },
                              onClick: { row in if row.isDirectory { toggle(row) } },
                              onDoubleClick: { row in if !row.isDirectory { open(row, keep: true) } },
                              revealToken: project.treeRevealToken,
@@ -84,7 +89,7 @@ struct FileTreePanel: View {
                              },
                              menu: { row in
                                  let targets = FileTree.targets(row, picked: project.treeSelectedIDs, in: rows)
-                                 return targets.count > 1 ? menu(of: targets) : menu(row)
+                                 return targets.count > 1 ? menu(of: targets, clicked: row) : menu(row)
                              },
                              dragURLs: { row in
                                  FileTree.outermost(FileTree.targets(row, picked: project.treeSelectedIDs, in: rows))
@@ -100,6 +105,15 @@ struct FileTreePanel: View {
                     TreeRowView(row: row, indent: indent, filtering: filtering,
                                 guideLevel: guide.flatMap { row.depth > $0.level && row.path.hasPrefix($0.prefix) ? $0.level : nil },
                                 isFlashing: project.treeFlashID == row.id, isOnScreen: row.id == onScreen)
+                }
+                .overlay {
+                    if rows.isEmpty {
+                        EmptyListState(symbol: filtering ? "line.3.horizontal.decrease.circle" : "folder",
+                                       title: filtering ? L("No files match", "没有匹配的文件") : L("No files", "没有文件"), detail: "")
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .contentShape(Rectangle())
+                            .onTapGesture { store.focusTree() }
+                    }
                 }
             }
         }
@@ -262,7 +276,7 @@ struct FileTreePanel: View {
     }
 
     /// The menu of several picked rows (#124).
-    private func menu(of rows: [TreeRow]) -> NSMenu {
+    private func menu(of rows: [TreeRow], clicked row: TreeRow) -> NSMenu {
         let menu = NSMenu()
         let paths = rows.map(\.path)
         if let compare = store.compareItem(for: rows, in: project) {
@@ -277,6 +291,7 @@ struct FileTreePanel: View {
             menu.addItem(ClosureMenuItem(L("Delete…", "删除…"), key: "\u{8}", modifiers: .command) { store.deleteFromTree(rows, in: project) })
             menu.addItem(.separator())
         }
+        addClipboardItems(rows, onto: row, to: menu)
         store.addCopyPathItems(to: menu, paths: paths, in: project.url)
         return menu
     }
@@ -332,6 +347,7 @@ struct FileTreePanel: View {
         if !project.isRemote {
             add(L("Reveal in Finder", "在 Finder 中显示")) { NSWorkspace.shared.activateFileViewerSelecting([url]) }
         }
+        addClipboardItems([row], onto: row, to: menu)
         store.addCopyPathItems(to: menu, paths: [row.path], in: project.url)
         if AppEnvironment.canOpenEditors && !project.isRemote {
             // The whole project, whichever row was clicked.
@@ -339,6 +355,20 @@ struct FileTreePanel: View {
             add(store.openProjectInEditorTitle) { store.openProjectInEditor(project) }
         }
         return menu
+    }
+
+    private func addClipboardItems(_ rows: [TreeRow], onto row: TreeRow, to menu: NSMenu) {
+        guard !project.isRemote else { return }
+        let copy = ClosureMenuItem(L("Copy", "复制"), key: "c", modifiers: .command) {
+            store.copyTreeItems(rows, in: project)
+        }
+        copy.isAvailable = rows.contains { $0.change?.kind != .deleted }
+        menu.addItem(copy)
+        let paste = ClosureMenuItem(L("Paste", "粘贴"), key: "v", modifiers: .command) {
+            store.pasteTreeItems(into: dropFolder(row), in: project)
+        }
+        paste.isAvailable = NSPasteboard.general.canReadObject(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
+        menu.addItem(paste)
     }
 }
 
@@ -430,6 +460,7 @@ private struct TreeRowView: View {
                 }
             }
         }
+        .opacity(row.isIgnored ? 0.7 : 1)
         .padding(.leading, Self.leading + CGFloat(row.depth) * indent)
         .padding(.trailing, 12)
         .frame(maxHeight: .infinity)

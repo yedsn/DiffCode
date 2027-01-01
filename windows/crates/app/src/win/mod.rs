@@ -1606,6 +1606,39 @@ impl Clipboard for WinClipboard {
         }
     }
 
+    fn set_files(&mut self, paths: &[PathBuf]) -> bool {
+        use std::os::windows::ffi::OsStrExt;
+
+        if paths.is_empty() {
+            return false;
+        }
+        let units: Vec<u16> = paths.iter().flat_map(|path| path.as_os_str().encode_wide().chain(std::iter::once(0)))
+            .chain(std::iter::once(0)).collect();
+        let offset = std::mem::size_of::<DROPFILES>();
+        let header = DROPFILES { pFiles: offset as u32, fWide: true.into(), ..Default::default() };
+        unsafe {
+            if OpenClipboard(Some(self.hwnd)).is_err() {
+                return false;
+            }
+            let copied = (|| {
+                let data = GlobalAlloc(GMEM_MOVEABLE, offset + units.len() * 2).ok()?;
+                let raw = GlobalLock(data).cast::<u8>();
+                if !raw.is_null() {
+                    raw.cast::<DROPFILES>().write_unaligned(header);
+                    std::ptr::copy_nonoverlapping(units.as_ptr(), raw.add(offset).cast::<u16>(), units.len());
+                    let _ = GlobalUnlock(data);
+                    if EmptyClipboard().is_ok() && SetClipboardData(CF_HDROP.0 as u32, Some(HANDLE(data.0))).is_ok() {
+                        return Some(());
+                    }
+                }
+                let _ = GlobalFree(Some(data));
+                None
+            })();
+            let _ = CloseClipboard();
+            copied.is_some()
+        }
+    }
+
     fn image(&mut self) -> Option<Vec<u8>> {
         unsafe {
             OpenClipboard(Some(self.hwnd)).ok()?;

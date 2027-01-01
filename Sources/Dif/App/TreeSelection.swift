@@ -26,6 +26,22 @@ struct TreeMove: Equatable {
 }
 
 extension AppStore {
+    func copyTreeItems(_ rows: [TreeRow], in project: Project, to pasteboard: NSPasteboard = .general) {
+        guard !project.isRemote else { return }
+        let items = FileTree.outermost(rows.filter { $0.change?.kind != .deleted }).compactMap { row -> NSURL? in
+            let url = project.url.appendingPathComponent(row.path, isDirectory: row.isDirectory)
+            return WorkingTree.stamp(url) == nil ? nil : url as NSURL
+        }
+        guard !items.isEmpty else { return }
+        pasteboard.clearContents()
+        pasteboard.writeObjects(items)
+    }
+
+    func pasteTreeItems(into folder: String, in project: Project, from pasteboard: NSPasteboard = .general) {
+        let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+        copyIntoTree(urls, folder: folder, in: project)
+    }
+
     /// "Copy Path" and "Copy Relative Path", as VS Code has them, for files of the repository at `root`.
     func addCopyPathItems(to menu: NSMenu, paths: [String], in root: URL) {
         menu.addItem(ClosureMenuItem(L("Copy Path", "复制路径")) { [weak self] in self?.copyPaths(paths, in: root) })

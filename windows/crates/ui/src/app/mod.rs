@@ -293,6 +293,8 @@ pub enum PlatformRequest {
     OpenUrl(String),
     Reveal(PathBuf),
     Copy(String),
+    CopyFiles(Vec<PathBuf>),
+    PasteFiles { folder: String, project: ProjectId },
     /// Flash the taskbar button: a terminal rang while DiffCode was behind other windows.
     Attention,
     /// Drag these files out of the window.
@@ -3572,6 +3574,12 @@ impl Program for App {
                 PlatformRequest::OpenUrl(url) => platform.open_url(&url),
                 PlatformRequest::Reveal(path) => platform.reveal(&path),
                 PlatformRequest::Copy(text) => platform.clipboard().set(&text),
+                PlatformRequest::CopyFiles(paths) => {
+                    if !platform.clipboard().set_files(&paths) {
+                        self.show_toast(l("Could not copy files", "无法复制文件"));
+                    }
+                }
+                PlatformRequest::PasteFiles { folder, project } => self.paste_in_tree(platform.clipboard().files(), folder, project),
                 PlatformRequest::Attention => platform.request_attention(),
                 PlatformRequest::DragFiles(paths) => platform.drag_files(paths),
                 PlatformRequest::Quit => {

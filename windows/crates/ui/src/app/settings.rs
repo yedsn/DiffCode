@@ -735,7 +735,7 @@ impl Default for Settings {
             git_graph_details_width: None,
             diff_split: None,
             follow_file: false,
-            show_ignored_files: false,
+            show_ignored_files: true,
             use_staging_area: false,
             staging_buttons: false,
             confirm_commit_push: true,
@@ -965,7 +965,7 @@ impl Settings {
         s.git_graph_details_width = f("gitGraphDetailsWidth").map(|v| v.max(0.0));
         s.diff_split = f("diffSplit").map(|v| v.clamp(0.05, 0.95));
         s.follow_file = b("followFile").unwrap_or(false);
-        s.show_ignored_files = b("showIgnoredFiles").unwrap_or(false);
+        s.show_ignored_files = !b("hideIgnoredFiles").unwrap_or(false);
         s.use_staging_area = b("useStagingArea").unwrap_or(false);
         s.staging_buttons = b("stagingButtons").unwrap_or(false);
         s.confirm_commit_push = b("confirmCommitPush").unwrap_or(true);
@@ -1149,7 +1149,7 @@ impl Settings {
             put("diffSplit", v.to_string());
         }
         put("followFile", self.follow_file.to_string());
-        put("showIgnoredFiles", self.show_ignored_files.to_string());
+        put("hideIgnoredFiles", (!self.show_ignored_files).to_string());
         put("useStagingArea", self.use_staging_area.to_string());
         put("stagingButtons", self.staging_buttons.to_string());
         put("confirmCommitPush", self.confirm_commit_push.to_string());
@@ -1326,6 +1326,18 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ignored_files_are_shown_by_default_and_can_still_be_hidden() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.ini");
+        std::fs::write(&file, "showIgnoredFiles=false\n").unwrap();
+        let mut settings = Settings::load(&file);
+        assert!(settings.show_ignored_files);
+        settings.show_ignored_files = false;
+        settings.save();
+        assert!(!Settings::load(&file).show_ignored_files);
+    }
 
     #[test]
     fn scripts_keep_their_order_and_the_other_windows_ones() {

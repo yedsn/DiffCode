@@ -7,7 +7,7 @@ use super::change_tree::{self, ChangeRow};
 use super::dialog::{DialogItem, DialogRequest, DialogStyle};
 use super::file_tree::{TreeMove, TreeRow};
 use super::project::{ProjectId, ProjectTab};
-use super::{ids, App, UndoItem, UndoPart};
+use super::{ids, App, PlatformRequest, UndoItem, UndoPart};
 use crate::core::diff::Source;
 use crate::core::git::{self, ChangeKind, FileChange};
 use crate::core::lang::l;
@@ -646,6 +646,40 @@ impl App {
     }
 
     // MARK: Rename, move and delete in the file tree (#81)
+
+    pub fn copy_from_tree(&mut self, rows: &[TreeRow], id: ProjectId) {
+        let Some(p) = self.project(id).filter(|p| !crate::core::ssh::is_remote(&p.url)) else { return };
+        let rows: Vec<_> = rows.iter().filter(|r| !r.change.as_ref().is_some_and(|c| c.kind == ChangeKind::Deleted)).cloned().collect();
+        let paths: Vec<_> = super::file_tree::outermost(&rows)
+            .iter()
+            .map(|r| crate::core::diff::join_repo_path(&p.url, &r.path))
+            .filter(|path| std::fs::symlink_metadata(path).is_ok())
+            .collect();
+        if !paths.is_empty() {
+            self.requests.push(PlatformRequest::CopyFiles(paths));
+        }
+    }
+
+    pub fn paste_in_tree(&mut self, sources: Vec<PathBuf>, folder: String, id: ProjectId) {
+        if sources.is_empty() || self.is_applying_edit || !self.viewer.save_edits() {
+            return;
+        }
+        let Some(p) = self.project(id).filter(|p| !crate::core::ssh::is_remote(&p.url)) else { return };
+        let root = p.url.clone();
+        let place = if folder.is_empty() { p.name.clone() } else { folder.clone() };
+        let count = sources.len();
+        let summary = lf!("Copied {count} items to {place}", "已把 {count} 项复制到 {place}");
+        let work = sources.into_iter().map(|source| {
+            let (root, folder, place) = (root.clone(), folder.clone(), place.clone());
+            let work: Work = Box::new(move || {
+                let (record, name, failure) = working_tree::copy_into_tree(&source, &folder, &root)?;
+                let summary = lf!("Copied {name} to {place}", "已把 {name} 复制到 {place}");
+                Ok(Outcome { record, summary, failure })
+            });
+            (id, work)
+        }).collect();
+        self.perform(l("Could not paste files", "无法粘贴文件"), summary, work);
+    }
 
     /// Asks for the new path of a file or folder (a new name, or a path into another folder), then moves it there.
     pub fn rename_in_tree(&mut self, path: String, is_directory: bool, id: ProjectId) {

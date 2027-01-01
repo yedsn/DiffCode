@@ -11,7 +11,7 @@ use crate::core::git::ChangeKind;
 use crate::core::lang::l;
 use crate::geom::Rect;
 use crate::icons::Icon;
-use crate::input::Key;
+use crate::input::{Key, Modifiers};
 use crate::paint::{ColorRun, Overflow, TextRequest, TextStyle, Weight};
 use crate::platform::Platform;
 use crate::text_field::FieldOutcome;
@@ -97,6 +97,14 @@ pub fn file_tree(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut 
     if rows.is_empty() {
         let (icon, title) = if filtering { (Icon::Filter, l("No files match", "没有匹配的文件")) } else { (Icon::Folder, l("No files", "没有文件")) };
         components::empty_state(ui, area, icon, &title, "");
+        let background = ui.interact(ids::tree(), area);
+        if background.pressed || background.secondary {
+            ui.focus(ids::tree());
+        }
+        if ui.has_focus(ids::tree()) && ui.key() == Some((Key::Char('v'), Modifiers::CTRL)) && !app.is_remote(id) {
+            app.requests.push(PlatformRequest::PasteFiles { project: id, folder: String::new() });
+            ui.consume();
+        }
         return;
     }
     let list_key = ids::tree().with(("memory", id));
@@ -222,14 +230,35 @@ pub fn file_tree(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut 
     }
     if let Some((i, at)) = result.menu {
         let targets = file_tree::targets(&rows[i], &picked, rows);
-        let items = if targets.len() > 1 { rows_menu(app, id, targets) } else { row_menu(app, id, &rows[i]) };
+        let mut items = if targets.len() > 1 { rows_menu(app, id, targets.clone()) } else { row_menu(app, id, &rows[i]) };
+        if !app.is_remote(id) {
+            let folder = paste_folder(&rows[i]).to_string();
+            let can_copy = targets.iter().any(|r| !r.change.as_ref().is_some_and(|c| c.kind == ChangeKind::Deleted));
+            let can_paste = !platform.clipboard().files().is_empty();
+            items.extend([
+                MenuItem::separator(),
+                MenuItem::new(l("Copy", "复制"), move |app| app.copy_from_tree(&targets, id)).shortcut("Ctrl+C").disabled(!can_copy),
+                MenuItem::new(l("Paste", "粘贴"), move |app| app.requests.push(PlatformRequest::PasteFiles { project: id, folder }))
+                    .shortcut("Ctrl+V").disabled(!can_paste),
+            ]);
+        }
         app.open_menu(at, items);
     }
     if let Some((key, mods, index)) = result.key {
         // F2 or Shift+F6 renames, Delete deletes (#81).
         let row = index.map(|i| &rows[i]);
         let rename = (key == Key::F(2) && mods.none()) || (key == Key::F(6) && mods.shift && !mods.ctrl && !mods.alt);
-        if rename || (key == Key::Delete && mods.none()) {
+        if mods == Modifiers::CTRL && !app.is_remote(id) && matches!(key, Key::Char('c' | 'v')) {
+            if key == Key::Char('c') {
+                let targets = row.map_or_else(|| rows.iter().filter(|r| picked.contains(&r.id)).cloned().collect(),
+                                              |r| file_tree::targets(r, &picked, rows));
+                app.copy_from_tree(&targets, id);
+            } else {
+                let folder = row.map_or("", paste_folder).to_string();
+                app.requests.push(PlatformRequest::PasteFiles { project: id, folder });
+            }
+            ui.consume();
+        } else if rename || (key == Key::Delete && mods.none()) {
             if let Some(row) = row {
                 if !rename {
                     app.delete_from_tree(&file_tree::targets(row, &picked, rows), id);
@@ -242,6 +271,10 @@ pub fn file_tree(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut 
             ui.consume();
         }
     }
+}
+
+fn paste_folder(row: &TreeRow) -> &str {
+    if row.is_directory { &row.path } else { row.parent_path() }
 }
 
 /// A row's path from the project's folder, and whether Git leaves it out.
@@ -529,9 +562,10 @@ fn draw_row(ui: &mut Ui, row: &TreeRow, rect: Rect, indent: f32, filtering: bool
     let right = rect.right() - t.s(12.0);
     let cy = rect.center().y;
     let slot = t.s(12.0);
+    let opacity = if row.ignored { 0.7 } else { 1.0 };
     if row.is_directory {
         let s = t.s(10.0);
-        ui.icon(if row.expanded { Icon::ChevronDown } else { Icon::ChevronRight }, Rect::new(x + (slot - s) / 2.0, cy - s / 2.0, s, s), t.text3);
+        ui.icon(if row.expanded { Icon::ChevronDown } else { Icon::ChevronRight }, Rect::new(x + (slot - s) / 2.0, cy - s / 2.0, s, s), t.text3.alpha(opacity));
         let mut end = right;
         if row.changed_below > 0 {
             let color = t.status(Some(ChangeKind::Modified));
@@ -551,12 +585,13 @@ fn draw_row(ui: &mut Ui, row: &TreeRow, rect: Rect, indent: f32, filtering: bool
         let mut style = TextStyle::new(t.font_w(12.5, Weight::Medium));
         style.max_width = Some((end - name_x).max(1.0));
         style.overflow = Overflow::EllipsisMiddle;
-        let runs = if lead > 0 { vec![ColorRun { range: 0..lead as u32, color: t.text3 }] } else { Vec::new() };
+        let runs = if lead > 0 { vec![ColorRun { range: 0..lead as u32, color: t.text3.alpha(opacity) }] } else { Vec::new() };
         let layout = ui.layout(TextRequest { text: std::sync::Arc::from(row.name.as_str()), style, runs, bold_ranges: Vec::new() });
-        ui.draw_layout(&layout, Rect::new(name_x, rect.y, end - name_x, rect.h), if row.ignored { t.ignored } else { t.text }, Align::Left);
+        let color = if row.ignored { t.ignored } else { t.text };
+        ui.draw_layout(&layout, Rect::new(name_x, rect.y, end - name_x, rect.h), color.alpha(opacity), Align::Left);
         return;
     }
-    components::file_icon(ui, Rect::new(x, rect.y, slot, rect.h), &row.path, 11.5);
+    components::file_icon_with_opacity(ui, Rect::new(x, rect.y, slot, rect.h), &row.path, 11.5, opacity);
     let mut end = right;
     if let Some(change) = &row.change {
         let font = t.font_w(10.5, Weight::Bold);
@@ -568,7 +603,7 @@ fn draw_row(ui: &mut Ui, row: &TreeRow, rect: Rect, indent: f32, filtering: bool
     let base = if row.ignored { t.ignored } else { t.status(row.change.as_ref().map(|c| c.kind)) };
     let offset = row.path.len() - row.name.len();
     let name_w = ui.text_width(&row.name, font).ceil().min((end - name_x).max(0.0));
-    let layout = components::fuzzy_label(ui, Rect::new(name_x, rect.y, name_w + 1.0, rect.h), &row.name, &row.positions, offset, base, font, Overflow::EllipsisMiddle);
+    let layout = components::fuzzy_label(ui, Rect::new(name_x, rect.y, name_w + 1.0, rect.h), &row.name, &row.positions, offset, base.alpha(opacity), font, Overflow::EllipsisMiddle);
     if row.change.as_ref().is_some_and(|c| c.kind == ChangeKind::Deleted) {
         let w = layout.size().w;
         ui.hline(name_x, cy, w, t.status(Some(ChangeKind::Deleted)).alpha(0.7));
@@ -579,7 +614,7 @@ fn draw_row(ui: &mut Ui, row: &TreeRow, rect: Rect, indent: f32, filtering: bool
             let dx = name_x + name_w + t.s(5.0);
             if end - dx > t.s(20.0) {
                 // Keeps both ends: the module a file belongs to and the folder it sits in.
-                components::fuzzy_label(ui, Rect::new(dx, rect.y, end - dx, rect.h), directory, &row.positions, 0, t.text3, t.font(11.0), Overflow::EllipsisMiddle);
+                components::fuzzy_label(ui, Rect::new(dx, rect.y, end - dx, rect.h), directory, &row.positions, 0, t.text3.alpha(opacity), t.font(11.0), Overflow::EllipsisMiddle);
             }
         }
     }

@@ -632,9 +632,13 @@ fn file_glyph(path: &str) -> (Glyph, u32) {
 
 /// A file-type glyph, tinted by language family, centred in `rect`.
 pub fn file_icon(ui: &mut Ui, rect: Rect, path: &str, size: f32) {
+    file_icon_with_opacity(ui, rect, path, size, 1.0);
+}
+
+pub fn file_icon_with_opacity(ui: &mut Ui, rect: Rect, path: &str, size: f32, opacity: f32) {
     let t = ui.theme;
     let (glyph, color) = file_glyph(path);
-    let color = Color::hex(color);
+    let color = Color::hex(color).alpha(opacity);
     let s = t.s(size);
     let b = rect.centered(Size::new(s, s));
     match glyph {
@@ -642,7 +646,7 @@ pub fn file_icon(ui: &mut Ui, rect: Rect, path: &str, size: f32) {
             let square = b.inset(t.s(0.5));
             ui.round(square, t.s(3.0), color);
             let font = t.font_w(if text.len() > 1 { size * 0.55 } else { size * 0.68 }, Weight::Bold);
-            ui.label_with(square, text, font, Color::WHITE, Align::Center, Overflow::Clip);
+            ui.label_with(square, text, font, Color::WHITE.alpha(opacity), Align::Center, Overflow::Clip);
         }
         Glyph::Icon(icon) => ui.icon(icon, b.inset(-t.s(1.0)), color),
     }

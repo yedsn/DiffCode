@@ -378,7 +378,7 @@ final class Settings {
         commitBoxHeight = min(Self.commitBoxRange.upperBound,
                               max(Self.commitBoxRange.lowerBound, defaults.object(forKey: "commitBoxHeight") as? Double ?? 140))
         followFile = defaults.object(forKey: "followFile") as? Bool ?? false
-        showIgnoredFiles = defaults.bool(forKey: "showIgnoredFiles")
+        showIgnoredFiles = !defaults.bool(forKey: "hideIgnoredFiles")
         useStagingArea = defaults.bool(forKey: "useStagingArea")
         stagingButtons = defaults.bool(forKey: "stagingButtons")
         confirmCommitPush = defaults.object(forKey: "confirmCommitPush") as? Bool ?? true
@@ -475,7 +475,7 @@ final class Settings {
         defaults.set(commitBoxWidth, forKey: "commitBoxWidth")
         defaults.set(logDetailsWidth, forKey: "logDetailsWidth")
         defaults.set(followFile, forKey: "followFile")
-        defaults.set(showIgnoredFiles, forKey: "showIgnoredFiles")
+        defaults.set(!showIgnoredFiles, forKey: "hideIgnoredFiles")
         defaults.set(useStagingArea, forKey: "useStagingArea")
         defaults.set(stagingButtons, forKey: "stagingButtons")
         defaults.set(confirmCommitPush, forKey: "confirmCommitPush")

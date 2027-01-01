@@ -412,7 +412,7 @@ final class Project: Identifiable {
     /// Set while the window is hidden; the refresh runs when it comes back.
     @ObservationIgnored var needsRefreshWhenVisible = false
     /// The tree lists ignored files too (Show Ignored Files).
-    @ObservationIgnored var showsIgnored = false
+    @ObservationIgnored var showsIgnored = true
     /// The staging-area mode (#35): the list is the index's two halves, a tick stages, and Commit takes the index.
     var usesStagingArea = false
     /// When the project last changed, in seconds since 1970: the commit checked out was made, or a file not committed yet

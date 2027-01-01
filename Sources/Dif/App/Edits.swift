@@ -670,6 +670,20 @@ extension AppStore {
 
     // MARK: Rename, move and delete in the file tree (#81)
 
+    func copyIntoTree(_ sources: [URL], folder: String, in project: Project) {
+        guard !project.isRemote, !sources.isEmpty, !isApplyingEdit, viewer.saveEdits() else { return }
+        let root = project.url
+        let place = folder.isEmpty ? project.name : folder
+        let count = sources.count
+        perform(sources.map { source in
+            (project, {
+                let (record, name) = try await WorkingTree.copyItem(source, into: folder, in: root)
+                return Outcome(record: record, summary: L("Copied \(name) to \(place)", "已把 \(name) 复制到 \(place)"), failure: nil)
+            })
+        }, failure: L("Could not paste files", "无法粘贴文件"),
+        summary: L("Copied \(count) items to \(place)", "已把 \(count) 项复制到 \(place)"))
+    }
+
     /// Asks for the new path of a file or folder (a new name, or a path into another folder), then moves it there.
     func rename(_ path: String, isDirectory: Bool, in project: Project) {
         let name = (path as NSString).lastPathComponent
