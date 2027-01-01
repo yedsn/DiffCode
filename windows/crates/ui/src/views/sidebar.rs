@@ -229,7 +229,7 @@ fn projects_height(row: f32, count: usize, extra: f32, available: f32, chosen: O
 /// The divider between the projects in use and those set aside as less used (#64).
 const DIVIDER_HEIGHT: f32 = 26.0;
 const PINNED_DIVIDER_HEIGHT: f32 = 7.0;
-const PROJECT_DRAG_HOLD: Duration = Duration::from_millis(300);
+const PROJECT_DRAG_HOLD: Duration = Duration::from_millis(10);
 
 /// The rows the list shows when nothing is searched for, and the room the divider takes: what its height follows.
 fn list_size(app: &App, ui: &Ui) -> (usize, f32) {
@@ -539,8 +539,8 @@ pub(super) fn projects(app: &mut App, vs: &mut ViewState, ui: &mut Ui, rect: Rec
 
 #[derive(Default)]
 pub(super) struct GroupClicks {
-    press: Option<(Id, Instant, bool)>,
-    pending: Option<(Id, PathBuf, Instant)>,
+    press: Option<(Id, bool)>,
+    last_click: Option<(Id, Instant)>,
 }
 
 impl GroupClicks {
@@ -556,39 +556,27 @@ impl GroupClicks {
 
         if row.pressed {
             let double = ui.mods().none() && row.double_clicked
-                && self.pending.as_ref().is_some_and(|(id, _, _)| *id == row.id);
-            self.pending = None;
+                && self.last_click.as_ref().is_some_and(|(id, at)| *id == row.id && ui.now.saturating_duration_since(*at) <= interval);
+            self.press = Some((row.id, double));
             if row.triple_clicked && ui.mods().none() { return; }
-            self.press = Some((row.id, ui.now + interval + Duration::from_millis(1), double));
-        }
-        if row.clicked {
-            let Some((id, deadline, double)) = self.press.take().filter(|(id, _, _)| *id == row.id) else { return };
             if double {
                 app.toggle_group_collapsed(folder.to_path_buf());
                 ui.request_repaint();
-            } else if !ui.mods().none() || ui.now >= deadline {
+            }
+        }
+        if row.clicked {
+            let Some((id, double)) = self.press.take().filter(|(id, _)| *id == row.id) else { return };
+            self.last_click = Some((id, ui.now));
+            if !double {
                 Self::select(app, folder, picks, ui.mods());
-                ui.request_repaint();
-            } else {
-                self.pending = Some((id, folder.to_path_buf(), deadline));
             }
         }
     }
 
-    fn finish(&mut self, app: &mut App, ui: &mut Ui, picks: Picks) {
+    fn finish(&mut self, _app: &mut App, ui: &mut Ui, _picks: Picks) {
         if !ui.st.buttons[0] { self.press = None; }
-        let Some((_, folder, deadline)) = &self.pending else { return };
-        if matches!(ui.event, Some(Event::MouseDown { .. } | Event::Key { .. } | Event::FocusChanged(false)))
-            || !picks.shown.contains(&project_tree::key(folder))
-        {
-            self.pending = None;
-        } else if ui.now >= *deadline {
-            if let Some((_, folder, _)) = self.pending.take() {
-                Self::select(app, &folder, picks, crate::input::Modifiers::NONE);
-                ui.request_repaint();
-            }
-        } else {
-            ui.repaint_after(*deadline - ui.now);
+        if self.last_click.as_ref().is_some_and(|(_, at)| ui.now.saturating_duration_since(*at) > ui.st.double_click_interval.unwrap_or_default()) {
+            self.last_click = None;
         }
     }
 
@@ -1404,7 +1392,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_project_drag_requires_a_hold_before_moving() {
+    fn a_project_drag_starts_after_a_short_hold_before_moving() {
         use crate::app::{project::Project, settings::Settings};
         use crate::input::Modifiers;
         use crate::markdown::{export::NoPainter, layout::tests::FakeBackend};
@@ -1442,11 +1430,9 @@ mod tests {
         frame(&mut app, 10, Some(press()));
         assert!(app.project_drag.is_none());
         frame(&mut app, 20, Some(Event::MouseMove(drift)));
+        assert!(app.project_drag.is_some(), "a move after the short hold starts dragging");
+        frame(&mut app, 30, Some(release(drift)));
         assert!(app.project_drag.is_none());
-        frame(&mut app, 320, None);
-        assert!(app.project_drag.is_none(), "an early move cancels the hold");
-        frame(&mut app, 330, Some(release(drift)));
-        assert_eq!(app.selected, Some(1), "a quick move within the row still allows a click");
 
         frame(&mut app, 400, Some(press()));
         frame(&mut app, 700, None);
@@ -1501,21 +1487,13 @@ mod tests {
         frame(&mut app, 0, Some(Event::MouseMove(pos)));
         frame(&mut app, 10, Some(down(1)));
         frame(&mut app, 30, Some(up()));
-        assert_eq!(app.selected_group.as_ref(), Some(&old));
-        assert_eq!(app.focus_request, None);
+        assert_eq!(app.selected_group.as_ref(), Some(&group));
+        assert_eq!(app.selected, Some(2));
+        assert_eq!(app.focus_request, Some(ids::projects()));
         frame(&mut app, 150, Some(down(2)));
         frame(&mut app, 170, Some(up()));
         frame(&mut app, 700, None);
         assert!(app.is_group_collapsed(&group));
-        assert_eq!(app.selected_group.as_ref(), Some(&old));
-        assert_eq!(app.selected, Some(1));
-        assert_eq!(app.focus_request, None);
-        assert!(!app.list_visible);
-
-        frame(&mut app, 800, Some(down(1)));
-        frame(&mut app, 820, Some(up()));
-        assert_eq!(app.selected, Some(1));
-        frame(&mut app, 1302, None);
         assert_eq!(app.selected_group, Some(group));
         assert_eq!(app.selected, Some(2));
         assert_eq!(app.focus_request, Some(ids::projects()));
