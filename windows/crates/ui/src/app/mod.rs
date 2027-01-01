@@ -3763,6 +3763,8 @@ pub struct ProjectDrag {
     pub before: Option<ProjectId>,
     pub aside: bool,
     pub pinned: bool,
+    /// A manual group currently under the pointer, if the drag is over one.
+    pub group: Option<PathBuf>,
 }
 
 #[cfg(test)]

@@ -282,6 +282,9 @@ pub(super) fn projects(app: &mut App, vs: &mut ViewState, ui: &mut Ui, rect: Rec
     if searching {
         app.project_drag = None;
     }
+    if let Some(drag) = app.project_drag.as_mut() {
+        drag.group = None;
+    }
     let (kept, aside) = if tab.is_some() { (lines, Vec::new()) } else { app.project_sections(lines) };
     let aside_count = aside.iter().filter(|l| project_tree::top_level(l)).count();
     // A drag belongs to the whole list, not to a tab's.
@@ -436,7 +439,7 @@ pub(super) fn projects(app: &mut App, vs: &mut ViewState, ui: &mut Ui, rect: Rec
             // A top-level row that is pulled along starts a drag.
             if let (Some((roots, path)), None, false, None) = (shown.top, dragged, searching, tab) {
                 if r.dragging && (ui.mouse().y - ui.press_pos().y).abs() >= t.s(5.0) {
-                    app.project_drag = Some(app::ProjectDrag { row: r.id, roots, path, before: None, aside: shown.aside, pinned: shown.pinned });
+                    app.project_drag = Some(app::ProjectDrag { row: r.id, roots, path, before: None, aside: shown.aside, pinned: shown.pinned, group: None });
                 }
             }
         }
@@ -450,6 +453,8 @@ pub(super) fn projects(app: &mut App, vs: &mut ViewState, ui: &mut Ui, rect: Rec
             if let Some(drag) = app.project_drag.take().filter(|_| valid_drop) {
                 if drag.pinned {
                     if let Some(&id) = drag.roots.first() { app.move_pinned_project(id, drag.before); }
+                } else if let Some(folder) = drag.group {
+                    app.move_projects_to_group(&drag.roots, folder);
                 } else {
                     if app.is_set_aside(&drag.path) != drag.aside {
                         app.set_aside(drag.path.clone(), drag.aside);
@@ -618,7 +623,15 @@ fn group_row(app: &mut App, ui: &mut Ui, folder: &Path, members: &[usize], row: 
     let key = project_tree::key(folder);
     let selected = app.group_in_view().is_some_and(|g| project_tree::key(&g) == key);
     let r = ui.interact(Id::new("group-row").with(&key), row);
-    if picks.lit(&key, selected) {
+    let drop_target = app.project_drag.as_ref().is_some_and(|drag| {
+        !drag.pinned && drag.row != r.id && r.hovered && app.is_manual_group(folder)
+    });
+    if drop_target {
+        if let Some(drag) = app.project_drag.as_mut() {
+            drag.group = Some(folder.to_path_buf());
+        }
+        ui.round(row, t.s(8.0), t.accent.alpha(0.18));
+    } else if picks.lit(&key, selected) {
         ui.round(row, t.s(8.0), t.selection);
     } else if r.hovered {
         ui.round(row, t.s(8.0), t.hover);

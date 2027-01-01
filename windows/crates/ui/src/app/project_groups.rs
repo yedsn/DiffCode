@@ -189,6 +189,25 @@ impl App {
         });
     }
 
+    pub fn move_projects_to_group(&mut self, ids: &[ProjectId], folder: PathBuf) {
+        if !is_manual(&folder) || !self.settings.groups.contains(&folder) {
+            return;
+        }
+        for id in ids {
+            if !self.can_move_to_project_group(*id) {
+                continue;
+            }
+            let Some(project) = self.project(*id).map(|p| project_tree::key(&p.url)) else {
+                continue;
+            };
+            self.settings.manual_group_members.insert(project, project_tree::key(&folder));
+        }
+        self.select_group(folder);
+        self.reveal_selected_project = true;
+        self.update_dormancy();
+        self.persist_projects();
+    }
+
     fn move_to_project_group(&mut self, id: ProjectId, folder: Option<PathBuf>) {
         if !self.can_move_to_project_group(id) {
             return;
