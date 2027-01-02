@@ -8,11 +8,18 @@
       "command": "codex-dsp"
     },
     {
-      "name": "dev",
+      "name": "dev-windows",
       "type": "node-terminal",
       "request": "launch",
       "command": "cargo run --locked -p diffcode -- --relaunch",
       "cwd": "${workspaceFolder}/windows"
+    },
+    {
+      "name": "dev-mac",
+      "type": "node-terminal",
+      "request": "launch",
+      "command": "swift run Dif",
+      "cwd": "${workspaceFolder}"
     },
     {
       "name": "build",
