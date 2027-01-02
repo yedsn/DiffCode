@@ -67,6 +67,36 @@ if [ "$EDITION" = direct ]; then
     PUBLIC_KEY="${SPARKLE_PUBLIC_ED_KEY:-}"
 fi
 
+# SwiftPM keeps a lock file outside the workspace. Stop any process holding
+# this project's lock before starting, while leaving other projects alone.
+stop_existing_build_processes() {
+    local lock_name lock_file pids pid
+    lock_name="$(printf '%s' "$ROOT" | sed 's/[^[:alnum:]]/_/g')_.build.lock"
+    while IFS= read -r lock_file; do
+        [ -n "$lock_file" ] || continue
+        pids="$(lsof -t "$lock_file" 2>/dev/null || true)"
+        for pid in $pids; do
+            [ "$pid" = "$$" ] && continue
+            echo "Stopping stale SwiftPM process $pid holding $lock_file" >&2
+            kill -TERM "$pid" 2>/dev/null || true
+        done
+    done < <(find "${TMPDIR:-/tmp}" /private/var/folders -type f -name "$lock_name" -print 2>/dev/null | sort -u)
+
+    # Give SwiftPM a moment to release the lock, then force-stop any holder
+    # that did not exit cleanly.
+    sleep 1
+    while IFS= read -r lock_file; do
+        [ -n "$lock_file" ] || continue
+        pids="$(lsof -t "$lock_file" 2>/dev/null || true)"
+        for pid in $pids; do
+            [ "$pid" = "$$" ] && continue
+            kill -KILL "$pid" 2>/dev/null || true
+        done
+    done < <(find "${TMPDIR:-/tmp}" /private/var/folders -type f -name "$lock_name" -print 2>/dev/null | sort -u)
+}
+
+stop_existing_build_processes
+
 if [ "${UNIVERSAL:-0}" = "1" ]; then
     swift build -c release --product "$PRODUCT" --arch arm64 --arch x86_64
     BIN_DIR="$(swift build -c release --product "$PRODUCT" --arch arm64 --arch x86_64 --show-bin-path)"
